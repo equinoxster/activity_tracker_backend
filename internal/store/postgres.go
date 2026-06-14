@@ -131,6 +131,48 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	if err := hwRows.Err(); err != nil {
 		return ds, err
 	}
+
+	tRows, err := s.pool.Query(ctx,
+		`SELECT name, created_at, entries FROM workout_templates ORDER BY name`)
+	if err != nil {
+		return ds, err
+	}
+	defer tRows.Close()
+	for tRows.Next() {
+		var t model.WorkoutTemplate
+		var entries []byte
+		if err := tRows.Scan(&t.Name, &t.CreatedAt, &entries); err != nil {
+			return ds, err
+		}
+		if err := json.Unmarshal(entries, &t.Entries); err != nil {
+			return ds, err
+		}
+		ds.WorkoutTemplates = append(ds.WorkoutTemplates, t)
+	}
+	if err := tRows.Err(); err != nil {
+		return ds, err
+	}
+
+	htRows, err := s.pool.Query(ctx,
+		`SELECT name, warmup_seconds, cooldown_seconds, created_at, rounds FROM hiit_templates ORDER BY name`)
+	if err != nil {
+		return ds, err
+	}
+	defer htRows.Close()
+	for htRows.Next() {
+		var t model.HiitTemplate
+		var rounds []byte
+		if err := htRows.Scan(&t.Name, &t.WarmupSeconds, &t.CooldownSeconds, &t.CreatedAt, &rounds); err != nil {
+			return ds, err
+		}
+		if err := json.Unmarshal(rounds, &t.Rounds); err != nil {
+			return ds, err
+		}
+		ds.HiitTemplates = append(ds.HiitTemplates, t)
+	}
+	if err := htRows.Err(); err != nil {
+		return ds, err
+	}
 	return ds, nil
 }
 
@@ -187,6 +229,54 @@ func upsertHiitWorkout(ctx context.Context, q querier, w model.HiitWorkout) erro
 		w.StartedAt, w.EndedAt, w.DurationSeconds, w.WarmupSeconds, w.CooldownSeconds,
 		w.RoundCount, w.TotalActivitySeconds, w.TotalRestSeconds, w.TemplateName, phases)
 	return err
+}
+
+func (s *PG) upsertWorkoutTemplates(ctx context.Context, q querier, ts []model.WorkoutTemplate) error {
+	const sql = `
+		INSERT INTO workout_templates (name, created_at, entries, updated_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (name) DO UPDATE SET
+			created_at = EXCLUDED.created_at,
+			entries    = EXCLUDED.entries,
+			updated_at = now()`
+	for _, t := range ts {
+		if strings.TrimSpace(t.Name) == "" {
+			continue
+		}
+		entries, err := jsonBytes(t.Entries)
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, sql, t.Name, t.CreatedAt, entries); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *PG) upsertHiitTemplates(ctx context.Context, q querier, ts []model.HiitTemplate) error {
+	const sql = `
+		INSERT INTO hiit_templates (name, warmup_seconds, cooldown_seconds, created_at, rounds, updated_at)
+		VALUES ($1, $2, $3, $4, $5, now())
+		ON CONFLICT (name) DO UPDATE SET
+			warmup_seconds   = EXCLUDED.warmup_seconds,
+			cooldown_seconds = EXCLUDED.cooldown_seconds,
+			created_at       = EXCLUDED.created_at,
+			rounds           = EXCLUDED.rounds,
+			updated_at       = now()`
+	for _, t := range ts {
+		if strings.TrimSpace(t.Name) == "" {
+			continue
+		}
+		rounds, err := jsonBytes(t.Rounds)
+		if err != nil {
+			return err
+		}
+		if _, err := q.Exec(ctx, sql, t.Name, t.WarmupSeconds, t.CooldownSeconds, t.CreatedAt, rounds); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Stub upserts so PG satisfies Store; implemented in later tasks.

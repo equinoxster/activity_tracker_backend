@@ -146,3 +146,25 @@ func TestUpsertHiitWorkout_Idempotent(t *testing.T) {
 	require.Nil(t, ds.HiitWorkouts[0].Phases[0].RoundIndex)
 	require.NotNil(t, ds.HiitWorkouts[0].Phases[1].MoveName)
 }
+
+func TestUpsertTemplates_Idempotent(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	st := New(testPool)
+
+	require.NoError(t, st.upsertWorkoutTemplates(ctx, testPool, []model.WorkoutTemplate{
+		{Name: "A Day", CreatedAt: 1717000000000, Entries: []model.TemplateEntry{{MoveName: "Push Up", MoveIdx: 1, SetNo: 1, Reps: 12, Weight: 0}}},
+	}))
+	require.NoError(t, st.upsertHiitTemplates(ctx, testPool, []model.HiitTemplate{
+		{Name: "Morning HIIT", WarmupSeconds: 30, CooldownSeconds: 60, CreatedAt: 1717000000000,
+			Rounds: []model.HiitRound{{RoundIndex: 1, MoveName: "Push Up", ActivitySeconds: 30, RestSeconds: 15}}},
+	}))
+
+	ds, err := st.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, ds.WorkoutTemplates, 1)
+	require.Len(t, ds.WorkoutTemplates[0].Entries, 1)
+	require.Len(t, ds.HiitTemplates, 1)
+	require.Len(t, ds.HiitTemplates[0].Rounds, 1)
+	require.Equal(t, 30, ds.HiitTemplates[0].WarmupSeconds)
+}
