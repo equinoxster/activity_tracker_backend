@@ -196,3 +196,49 @@ func TestHealth_DBDown(t *testing.T) {
 		t.Errorf("status = %d, want 503", rec.Code)
 	}
 }
+
+func TestRouter_RoutesAndAuth(t *testing.T) {
+	fs := &fakeStore{dataset: model.NewEmptyDataset()}
+	router := NewRouter("secret", fs, 1<<20)
+
+	// Health is unauthenticated.
+	t.Run("health no auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/health", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("health status = %d", rec.Code)
+		}
+	})
+
+	// /sync requires the key.
+	t.Run("sync needs key", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/sync", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth sync status = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("sync with key", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/sync", nil)
+		req.Header.Set("X-Api-Key", "secret")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("auth sync status = %d, want 200", rec.Code)
+		}
+	})
+
+	// Wrong method on a known path -> 405.
+	t.Run("method not allowed", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/workouts", nil)
+		req.Header.Set("X-Api-Key", "secret")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("status = %d, want 405", rec.Code)
+		}
+	})
+}
