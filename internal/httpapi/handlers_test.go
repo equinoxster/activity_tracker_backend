@@ -107,3 +107,32 @@ func TestPostWorkout_BadInput(t *testing.T) {
 		})
 	}
 }
+
+func TestPostMoves(t *testing.T) {
+	fs := &fakeStore{}
+	h := newTestHandlers(fs)
+	body := `[{"name":"Push Up","movement_height":"UPPER","movement_group":"PUSH","weight_note":"","is_enabled":true},
+	          {"name":"Squat","movement_height":"LOWER","movement_group":"LEGS","weight_note":"","is_enabled":true}]`
+	req := httptest.NewRequest(http.MethodPost, "/moves", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+
+	h.PostMoves(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	if len(fs.moves) != 2 {
+		t.Fatalf("moves stored = %d, want 2", len(fs.moves))
+	}
+}
+
+func TestPostMoves_BadJSON(t *testing.T) {
+	fs := &fakeStore{}
+	h := newTestHandlers(fs)
+	req := httptest.NewRequest(http.MethodPost, "/moves", strings.NewReader(`{"not":"an array"}`))
+	rec := httptest.NewRecorder()
+	h.PostMoves(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("status = %d, want 400", rec.Code)
+	}
+}
