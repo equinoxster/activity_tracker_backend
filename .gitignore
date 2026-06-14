@@ -1,0 +1,5 @@
+/server
+/bin/
+*.test
+.env
+coverage.out
