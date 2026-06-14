@@ -197,6 +197,23 @@ func TestHealth_DBDown(t *testing.T) {
 	}
 }
 
+func TestPostWorkout_BodyTooLarge(t *testing.T) {
+	fs := &fakeStore{}
+	h := NewHandlers(fs, 10) // 10-byte body cap
+	big := `{"type":"standard","started_at":1000,"entries":[]}` // well over 10 bytes
+	req := httptest.NewRequest(http.MethodPost, "/workouts", strings.NewReader(big))
+	rec := httptest.NewRecorder()
+
+	h.PostWorkout(rec, req)
+
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413 (body=%s)", rec.Code, rec.Body)
+	}
+	if len(fs.workouts) != 0 {
+		t.Error("oversized body must not reach the store")
+	}
+}
+
 func TestRouter_RoutesAndAuth(t *testing.T) {
 	fs := &fakeStore{dataset: model.NewEmptyDataset()}
 	router := NewRouter("secret", fs, 1<<20)
