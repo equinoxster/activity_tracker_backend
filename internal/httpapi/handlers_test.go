@@ -136,3 +136,63 @@ func TestPostMoves_BadJSON(t *testing.T) {
 		t.Errorf("status = %d, want 400", rec.Code)
 	}
 }
+
+func TestGetSync(t *testing.T) {
+	fs := &fakeStore{dataset: model.Dataset{
+		Moves:    []model.Move{{Name: "Push Up", IsEnabled: true}},
+		Workouts: []model.Workout{},
+	}}
+	h := newTestHandlers(fs)
+	req := httptest.NewRequest(http.MethodGet, "/sync", nil)
+	rec := httptest.NewRecorder()
+
+	h.GetSync(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("content-type = %q", ct)
+	}
+	if !strings.Contains(rec.Body.String(), `"name":"Push Up"`) {
+		t.Errorf("body missing move: %s", rec.Body.String())
+	}
+}
+
+func TestPostSync(t *testing.T) {
+	fs := &fakeStore{}
+	h := newTestHandlers(fs)
+	body := `{"moves":[{"name":"Push Up","is_enabled":true}],"workouts":[],"hiit_workouts":[],
+	          "workout_templates":[],"hiit_templates":[]}`
+	req := httptest.NewRequest(http.MethodPost, "/sync", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+
+	h.PostSync(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	if fs.upsertedDS == nil || len(fs.upsertedDS.Moves) != 1 {
+		t.Fatalf("dataset not upserted: %+v", fs.upsertedDS)
+	}
+}
+
+func TestHealth(t *testing.T) {
+	h := newTestHandlers(&fakeStore{})
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+	h.Health(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", rec.Code)
+	}
+}
+
+func TestHealth_DBDown(t *testing.T) {
+	h := newTestHandlers(&fakeStore{err: context.DeadlineExceeded})
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	rec := httptest.NewRecorder()
+	h.Health(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", rec.Code)
+	}
+}
