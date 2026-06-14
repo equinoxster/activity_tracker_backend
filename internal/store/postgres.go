@@ -279,11 +279,27 @@ func (s *PG) upsertHiitTemplates(ctx context.Context, q querier, ts []model.Hiit
 	return nil
 }
 
-// Stub upserts so PG satisfies Store; implemented in later tasks.
-func (s *PG) UpsertDataset(ctx context.Context, ds model.Dataset) error { return errNotImplemented }
-
-var errNotImplemented = errNotImpl("not implemented")
-
-type errNotImpl string
-
-func (e errNotImpl) Error() string { return string(e) }
+func (s *PG) UpsertDataset(ctx context.Context, ds model.Dataset) error {
+	return s.inTx(ctx, func(q querier) error {
+		if err := upsertMoves(ctx, q, ds.Moves); err != nil {
+			return err
+		}
+		if err := s.upsertWorkoutTemplates(ctx, q, ds.WorkoutTemplates); err != nil {
+			return err
+		}
+		if err := s.upsertHiitTemplates(ctx, q, ds.HiitTemplates); err != nil {
+			return err
+		}
+		for _, w := range ds.Workouts {
+			if err := upsertWorkout(ctx, q, w); err != nil {
+				return err
+			}
+		}
+		for _, w := range ds.HiitWorkouts {
+			if err := upsertHiitWorkout(ctx, q, w); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

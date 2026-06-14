@@ -168,3 +168,28 @@ func TestUpsertTemplates_Idempotent(t *testing.T) {
 	require.Len(t, ds.HiitTemplates[0].Rounds, 1)
 	require.Equal(t, 30, ds.HiitTemplates[0].WarmupSeconds)
 }
+
+func TestUpsertDataset_AllCollections(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	st := New(testPool)
+
+	ds := model.Dataset{
+		Moves:            []model.Move{{Name: "Push Up", MovementHeight: "UPPER", MovementGroup: "PUSH", IsEnabled: true}},
+		WorkoutTemplates: []model.WorkoutTemplate{{Name: "A Day", CreatedAt: 1, Entries: []model.TemplateEntry{{MoveName: "Push Up", MoveIdx: 1, SetNo: 1, Reps: 10}}}},
+		HiitTemplates:    []model.HiitTemplate{{Name: "HIIT", CreatedAt: 1, Rounds: []model.HiitRound{{RoundIndex: 1, MoveName: "Push Up", ActivitySeconds: 30, RestSeconds: 15}}}},
+		Workouts:         []model.Workout{{StartedAt: 1000, EndedAt: 2000, DurationSeconds: 1, Entries: []model.WorkoutEntry{{MoveName: "Push Up", MoveIdx: 1, SetNo: 1, Reps: 10, PerformedAt: 1500}}}},
+		HiitWorkouts:     []model.HiitWorkout{{StartedAt: 3000, EndedAt: 4000, DurationSeconds: 1, TemplateName: "HIIT", Phases: []model.HiitPhase{{PhaseIndex: 1, PhaseType: "WORK", DurationSeconds: 30}}}},
+	}
+	require.NoError(t, st.UpsertDataset(ctx, ds))
+	// Idempotent: applying twice changes nothing.
+	require.NoError(t, st.UpsertDataset(ctx, ds))
+
+	got, err := st.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, got.Moves, 1)
+	require.Len(t, got.WorkoutTemplates, 1)
+	require.Len(t, got.HiitTemplates, 1)
+	require.Len(t, got.Workouts, 1)
+	require.Len(t, got.HiitWorkouts, 1)
+}
