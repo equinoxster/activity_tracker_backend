@@ -1,0 +1,109 @@
+package httpapi
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"training-calculator-backup/internal/model"
+)
+
+// fakeStore is an in-memory Store for handler tests.
+type fakeStore struct {
+	moves        []model.Move
+	workouts     []model.Workout
+	hiitWorkouts []model.HiitWorkout
+	dataset      model.Dataset
+	upsertedDS   *model.Dataset
+	err          error
+}
+
+func (f *fakeStore) UpsertMoves(_ context.Context, m []model.Move) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.moves = append(f.moves, m...)
+	return nil
+}
+func (f *fakeStore) UpsertWorkout(_ context.Context, w model.Workout) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.workouts = append(f.workouts, w)
+	return nil
+}
+func (f *fakeStore) UpsertHiitWorkout(_ context.Context, w model.HiitWorkout) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.hiitWorkouts = append(f.hiitWorkouts, w)
+	return nil
+}
+func (f *fakeStore) UpsertDataset(_ context.Context, ds model.Dataset) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.upsertedDS = &ds
+	return nil
+}
+func (f *fakeStore) LoadDataset(_ context.Context) (model.Dataset, error) {
+	return f.dataset, f.err
+}
+func (f *fakeStore) Ping(_ context.Context) error { return f.err }
+
+func newTestHandlers(fs *fakeStore) *Handlers { return NewHandlers(fs, 1<<20) }
+
+func TestPostWorkout_Standard(t *testing.T) {
+	fs := &fakeStore{}
+	h := newTestHandlers(fs)
+	body := `{"type":"standard","started_at":1000,"ended_at":2000,"duration_seconds":1,
+	          "entries":[{"move_name":"Push Up","move_idx":1,"set_no":1,"reps":10,"weight":0,"performed_at":1500}]}`
+	req := httptest.NewRequest(http.MethodPost, "/workouts", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+
+	h.PostWorkout(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body)
+	}
+	if len(fs.workouts) != 1 || fs.workouts[0].StartedAt != 1000 {
+		t.Fatalf("workout not stored: %+v", fs.workouts)
+	}
+}
+
+func TestPostWorkout_Hiit(t *testing.T) {
+	fs := &fakeStore{}
+	h := newTestHandlers(fs)
+	body := `{"type":"hiit","started_at":3000,"ended_at":4000,"duration_seconds":1,"template_name":"HIIT",
+	          "phases":[{"phase_index":1,"phase_type":"WORK","duration_seconds":30}]}`
+	req := httptest.NewRequest(http.MethodPost, "/workouts", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+
+	h.PostWorkout(rec, req)
+
+	if rec.Code != http.StatusOK || len(fs.hiitWorkouts) != 1 {
+		t.Fatalf("hiit workout not stored: code=%d %+v", rec.Code, fs.hiitWorkouts)
+	}
+}
+
+func TestPostWorkout_BadInput(t *testing.T) {
+	cases := map[string]string{
+		"bad json":      `{not json`,
+		"missing start": `{"type":"standard"}`,
+		"unknown type":  `{"type":"weird","started_at":1}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			fs := &fakeStore{}
+			h := newTestHandlers(fs)
+			req := httptest.NewRequest(http.MethodPost, "/workouts", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			h.PostWorkout(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400", rec.Code)
+			}
+		})
+	}
+}
