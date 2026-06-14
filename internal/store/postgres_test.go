@@ -96,3 +96,53 @@ func TestUpsertMoves_InsertsAndUpdates(t *testing.T) {
 	require.Equal(t, "LOWER", ds.Moves[0].MovementHeight)
 	require.False(t, ds.Moves[0].IsEnabled)
 }
+
+func TestUpsertWorkout_Idempotent(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	st := New(testPool)
+
+	w := model.Workout{
+		StartedAt: 1717000000000, EndedAt: 1717000300000, DurationSeconds: 300,
+		Entries: []model.WorkoutEntry{{MoveName: "Push Up", MoveIdx: 1, SetNo: 1, Reps: 12, Weight: 20.5, PerformedAt: 1717000050000}},
+	}
+	require.NoError(t, st.UpsertWorkout(ctx, w))
+
+	w.DurationSeconds = 999 // same started_at -> update, not duplicate
+	require.NoError(t, st.UpsertWorkout(ctx, w))
+
+	ds, err := st.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, ds.Workouts, 1)
+	require.EqualValues(t, 999, ds.Workouts[0].DurationSeconds)
+	require.Len(t, ds.Workouts[0].Entries, 1)
+	require.Equal(t, 20.5, ds.Workouts[0].Entries[0].Weight)
+}
+
+func TestUpsertHiitWorkout_Idempotent(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	st := New(testPool)
+
+	move := "Push Up"
+	round := 1
+	hw := model.HiitWorkout{
+		StartedAt: 1717001000000, EndedAt: 1717001300000, DurationSeconds: 300,
+		WarmupSeconds: 30, CooldownSeconds: 60, RoundCount: 1,
+		TotalActivitySeconds: 30, TotalRestSeconds: 15, TemplateName: "Morning HIIT",
+		Phases: []model.HiitPhase{
+			{PhaseIndex: 1, PhaseType: "WARMUP", DurationSeconds: 30},
+			{PhaseIndex: 2, PhaseType: "WORK", RoundIndex: &round, MoveName: &move, DurationSeconds: 30},
+		},
+	}
+	require.NoError(t, st.UpsertHiitWorkout(ctx, hw))
+	require.NoError(t, st.UpsertHiitWorkout(ctx, hw))
+
+	ds, err := st.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, ds.HiitWorkouts, 1)
+	require.Equal(t, "Morning HIIT", ds.HiitWorkouts[0].TemplateName)
+	require.Len(t, ds.HiitWorkouts[0].Phases, 2)
+	require.Nil(t, ds.HiitWorkouts[0].Phases[0].RoundIndex)
+	require.NotNil(t, ds.HiitWorkouts[0].Phases[1].MoveName)
+}

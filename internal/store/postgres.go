@@ -86,16 +86,111 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	if err := rows.Err(); err != nil {
 		return ds, err
 	}
+
+	wRows, err := s.pool.Query(ctx,
+		`SELECT started_at, ended_at, duration_seconds, entries FROM workouts ORDER BY started_at`)
+	if err != nil {
+		return ds, err
+	}
+	defer wRows.Close()
+	for wRows.Next() {
+		var w model.Workout
+		var entries []byte
+		if err := wRows.Scan(&w.StartedAt, &w.EndedAt, &w.DurationSeconds, &entries); err != nil {
+			return ds, err
+		}
+		if err := json.Unmarshal(entries, &w.Entries); err != nil {
+			return ds, err
+		}
+		ds.Workouts = append(ds.Workouts, w)
+	}
+	if err := wRows.Err(); err != nil {
+		return ds, err
+	}
+
+	hwRows, err := s.pool.Query(ctx,
+		`SELECT started_at, ended_at, duration_seconds, warmup_seconds, cooldown_seconds,
+		        round_count, total_activity_seconds, total_rest_seconds, template_name, phases
+		 FROM hiit_workouts ORDER BY started_at`)
+	if err != nil {
+		return ds, err
+	}
+	defer hwRows.Close()
+	for hwRows.Next() {
+		var w model.HiitWorkout
+		var phases []byte
+		if err := hwRows.Scan(&w.StartedAt, &w.EndedAt, &w.DurationSeconds, &w.WarmupSeconds, &w.CooldownSeconds,
+			&w.RoundCount, &w.TotalActivitySeconds, &w.TotalRestSeconds, &w.TemplateName, &phases); err != nil {
+			return ds, err
+		}
+		if err := json.Unmarshal(phases, &w.Phases); err != nil {
+			return ds, err
+		}
+		ds.HiitWorkouts = append(ds.HiitWorkouts, w)
+	}
+	if err := hwRows.Err(); err != nil {
+		return ds, err
+	}
 	return ds, nil
 }
 
 // jsonBytes marshals v to JSON for a jsonb column.
 func jsonBytes(v any) ([]byte, error) { return json.Marshal(v) }
 
+func (s *PG) UpsertWorkout(ctx context.Context, w model.Workout) error {
+	return s.inTx(ctx, func(q querier) error { return upsertWorkout(ctx, q, w) })
+}
+
+func upsertWorkout(ctx context.Context, q querier, w model.Workout) error {
+	entries, err := jsonBytes(w.Entries)
+	if err != nil {
+		return err
+	}
+	const sql = `
+		INSERT INTO workouts (started_at, ended_at, duration_seconds, entries, updated_at)
+		VALUES ($1, $2, $3, $4, now())
+		ON CONFLICT (started_at) DO UPDATE SET
+			ended_at         = EXCLUDED.ended_at,
+			duration_seconds = EXCLUDED.duration_seconds,
+			entries          = EXCLUDED.entries,
+			updated_at       = now()`
+	_, err = q.Exec(ctx, sql, w.StartedAt, w.EndedAt, w.DurationSeconds, entries)
+	return err
+}
+
+func (s *PG) UpsertHiitWorkout(ctx context.Context, w model.HiitWorkout) error {
+	return s.inTx(ctx, func(q querier) error { return upsertHiitWorkout(ctx, q, w) })
+}
+
+func upsertHiitWorkout(ctx context.Context, q querier, w model.HiitWorkout) error {
+	phases, err := jsonBytes(w.Phases)
+	if err != nil {
+		return err
+	}
+	const sql = `
+		INSERT INTO hiit_workouts (
+			started_at, ended_at, duration_seconds, warmup_seconds, cooldown_seconds,
+			round_count, total_activity_seconds, total_rest_seconds, template_name, phases, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
+		ON CONFLICT (started_at) DO UPDATE SET
+			ended_at               = EXCLUDED.ended_at,
+			duration_seconds       = EXCLUDED.duration_seconds,
+			warmup_seconds         = EXCLUDED.warmup_seconds,
+			cooldown_seconds       = EXCLUDED.cooldown_seconds,
+			round_count            = EXCLUDED.round_count,
+			total_activity_seconds = EXCLUDED.total_activity_seconds,
+			total_rest_seconds     = EXCLUDED.total_rest_seconds,
+			template_name          = EXCLUDED.template_name,
+			phases                 = EXCLUDED.phases,
+			updated_at             = now()`
+	_, err = q.Exec(ctx, sql,
+		w.StartedAt, w.EndedAt, w.DurationSeconds, w.WarmupSeconds, w.CooldownSeconds,
+		w.RoundCount, w.TotalActivitySeconds, w.TotalRestSeconds, w.TemplateName, phases)
+	return err
+}
+
 // Stub upserts so PG satisfies Store; implemented in later tasks.
-func (s *PG) UpsertWorkout(ctx context.Context, w model.Workout) error         { return errNotImplemented }
-func (s *PG) UpsertHiitWorkout(ctx context.Context, w model.HiitWorkout) error { return errNotImplemented }
-func (s *PG) UpsertDataset(ctx context.Context, ds model.Dataset) error        { return errNotImplemented }
+func (s *PG) UpsertDataset(ctx context.Context, ds model.Dataset) error { return errNotImplemented }
 
 var errNotImplemented = errNotImpl("not implemented")
 
