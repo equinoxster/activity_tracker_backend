@@ -13,6 +13,8 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"training-calculator-backup/internal/model"
 )
 
 var testPool *pgxpool.Pool
@@ -69,4 +71,28 @@ func TestMigrations_CreateTables(t *testing.T) {
 		   AND table_name IN ('moves','workouts','hiit_workouts','workout_templates','hiit_templates')`).Scan(&n)
 	require.NoError(t, err)
 	require.Equal(t, 5, n)
+}
+
+func TestUpsertMoves_InsertsAndUpdates(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	st := New(testPool)
+
+	err := st.UpsertMoves(ctx, []model.Move{
+		{Name: "Push Up", MovementHeight: "UPPER", MovementGroup: "PUSH", WeightNote: "BW", IsEnabled: true},
+		{Name: "", IsEnabled: true}, // blank name -> skipped
+	})
+	require.NoError(t, err)
+
+	// Re-upsert same name (case-insensitive) with changed fields -> one row, updated.
+	err = st.UpsertMoves(ctx, []model.Move{
+		{Name: "push up", MovementHeight: "LOWER", MovementGroup: "LEGS", WeightNote: "x", IsEnabled: false},
+	})
+	require.NoError(t, err)
+
+	ds, err := st.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, ds.Moves, 1)
+	require.Equal(t, "LOWER", ds.Moves[0].MovementHeight)
+	require.False(t, ds.Moves[0].IsEnabled)
 }
