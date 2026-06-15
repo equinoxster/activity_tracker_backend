@@ -8,6 +8,7 @@ type Move struct {
 	MovementGroup  string `json:"movement_group"`
 	WeightNote     string `json:"weight_note"`
 	IsEnabled      bool   `json:"is_enabled"`
+	Laterality     string `json:"laterality"`
 }
 
 type WorkoutEntry struct {
@@ -17,6 +18,7 @@ type WorkoutEntry struct {
 	Reps        int     `json:"reps"`
 	Weight      float64 `json:"weight"`
 	PerformedAt int64   `json:"performed_at"`
+	Side        string  `json:"side"`
 }
 
 type Workout struct {
