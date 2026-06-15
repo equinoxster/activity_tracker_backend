@@ -8,7 +8,7 @@ import (
 
 const sampleDataset = `{
   "moves": [
-    {"name":"Push Up","movement_height":"UPPER","movement_group":"PUSH","weight_note":"Bodyweight","is_enabled":true}
+    {"name":"Push Up","movement_height":"UPPER","movement_group":"PUSH","weight_note":"Bodyweight","is_enabled":true,"laterality":"UNILATERAL"}
   ],
   "workout_templates": [
     {"name":"A Day","created_at":1717000000000,
@@ -20,7 +20,7 @@ const sampleDataset = `{
   ],
   "workouts": [
     {"started_at":1717000000000,"ended_at":1717000300000,"duration_seconds":300,
-     "entries":[{"move_name":"Push Up","move_idx":1,"set_no":1,"reps":12,"weight":20.5,"performed_at":1717000050000}]}
+     "entries":[{"move_name":"Push Up","move_idx":1,"set_no":1,"reps":12,"weight":20.5,"performed_at":1717000050000,"side":"LEFT"}]}
   ],
   "hiit_workouts": [
     {"started_at":1717001000000,"ended_at":1717001300000,"duration_seconds":300,
@@ -44,6 +44,12 @@ func TestDataset_RoundTrip(t *testing.T) {
 	}
 	if got := ds.Workouts[0].Entries[0].Weight; got != 20.5 {
 		t.Errorf("weight = %v, want 20.5", got)
+	}
+	if got := ds.Moves[0].Laterality; got != "UNILATERAL" {
+		t.Errorf("laterality = %q, want UNILATERAL", got)
+	}
+	if got := ds.Workouts[0].Entries[0].Side; got != "LEFT" {
+		t.Errorf("side = %q, want LEFT", got)
 	}
 	if ds.HiitWorkouts[0].Phases[0].RoundIndex != nil {
 		t.Error("warmup phase round_index should be nil")

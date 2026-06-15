@@ -95,6 +95,23 @@ func TestUpsertMoves_InsertsAndUpdates(t *testing.T) {
 	require.Len(t, ds.Moves, 1)
 	require.Equal(t, "LOWER", ds.Moves[0].MovementHeight)
 	require.False(t, ds.Moves[0].IsEnabled)
+	// Laterality defaults to BILATERAL when omitted.
+	require.Equal(t, "BILATERAL", ds.Moves[0].Laterality)
+
+	// Explicit laterality round-trips.
+	require.NoError(t, st.UpsertMoves(ctx, []model.Move{
+		{Name: "Split Squat", MovementHeight: "LOWER", MovementGroup: "LEGS", IsEnabled: true, Laterality: "UNILATERAL"},
+	}))
+	ds, err = st.LoadDataset(ctx)
+	require.NoError(t, err)
+	var split *model.Move
+	for i := range ds.Moves {
+		if ds.Moves[i].Name == "Split Squat" {
+			split = &ds.Moves[i]
+		}
+	}
+	require.NotNil(t, split)
+	require.Equal(t, "UNILATERAL", split.Laterality)
 }
 
 func TestUpsertWorkout_Idempotent(t *testing.T) {
@@ -104,7 +121,7 @@ func TestUpsertWorkout_Idempotent(t *testing.T) {
 
 	w := model.Workout{
 		StartedAt: 1717000000000, EndedAt: 1717000300000, DurationSeconds: 300,
-		Entries: []model.WorkoutEntry{{MoveName: "Push Up", MoveIdx: 1, SetNo: 1, Reps: 12, Weight: 20.5, PerformedAt: 1717000050000}},
+		Entries: []model.WorkoutEntry{{MoveName: "Push Up", MoveIdx: 1, SetNo: 1, Reps: 12, Weight: 20.5, PerformedAt: 1717000050000, Side: "LEFT"}},
 	}
 	require.NoError(t, st.UpsertWorkout(ctx, w))
 
@@ -117,6 +134,7 @@ func TestUpsertWorkout_Idempotent(t *testing.T) {
 	require.EqualValues(t, 999, ds.Workouts[0].DurationSeconds)
 	require.Len(t, ds.Workouts[0].Entries, 1)
 	require.Equal(t, 20.5, ds.Workouts[0].Entries[0].Weight)
+	require.Equal(t, "LEFT", ds.Workouts[0].Entries[0].Side)
 }
 
 func TestUpsertHiitWorkout_Idempotent(t *testing.T) {
