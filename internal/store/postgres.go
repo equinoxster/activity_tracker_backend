@@ -47,19 +47,24 @@ func (s *PG) UpsertMoves(ctx context.Context, moves []model.Move) error {
 
 func upsertMoves(ctx context.Context, q querier, moves []model.Move) error {
 	const sql = `
-		INSERT INTO moves (name, movement_height, movement_group, weight_note, is_enabled, updated_at)
-		VALUES ($1, $2, $3, $4, $5, now())
+		INSERT INTO moves (name, movement_height, movement_group, weight_note, is_enabled, laterality, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, now())
 		ON CONFLICT (name) DO UPDATE SET
 			movement_height = EXCLUDED.movement_height,
 			movement_group  = EXCLUDED.movement_group,
 			weight_note     = EXCLUDED.weight_note,
 			is_enabled      = EXCLUDED.is_enabled,
+			laterality      = EXCLUDED.laterality,
 			updated_at      = now()`
 	for _, m := range moves {
 		if strings.TrimSpace(m.Name) == "" {
 			continue
 		}
-		if _, err := q.Exec(ctx, sql, m.Name, m.MovementHeight, m.MovementGroup, m.WeightNote, m.IsEnabled); err != nil {
+		laterality := m.Laterality
+		if laterality == "" {
+			laterality = "BILATERAL"
+		}
+		if _, err := q.Exec(ctx, sql, m.Name, m.MovementHeight, m.MovementGroup, m.WeightNote, m.IsEnabled, laterality); err != nil {
 			return err
 		}
 	}
@@ -71,14 +76,14 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	ds := model.NewEmptyDataset()
 
 	rows, err := s.pool.Query(ctx,
-		`SELECT name, movement_height, movement_group, weight_note, is_enabled FROM moves ORDER BY name`)
+		`SELECT name, movement_height, movement_group, weight_note, is_enabled, laterality FROM moves ORDER BY name`)
 	if err != nil {
 		return ds, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var m model.Move
-		if err := rows.Scan(&m.Name, &m.MovementHeight, &m.MovementGroup, &m.WeightNote, &m.IsEnabled); err != nil {
+		if err := rows.Scan(&m.Name, &m.MovementHeight, &m.MovementGroup, &m.WeightNote, &m.IsEnabled, &m.Laterality); err != nil {
 			return ds, err
 		}
 		ds.Moves = append(ds.Moves, m)
