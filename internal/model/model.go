@@ -148,6 +148,15 @@ type BodyWeight struct {
 	UpdatedAt int64  `json:"updated_at"`
 }
 
+// BodyGirth is one circumference reading in millimetres, keyed by (date, kind).
+// Kind: "waist" | "chest".
+type BodyGirth struct {
+	Date      string `json:"date"`
+	Kind      string `json:"kind"`
+	Mm        int    `json:"mm"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
 // Profile is the single-value user profile (currently just height in cm; nil = not set).
 type Profile struct {
 	HeightCm  *int  `json:"height_cm"`
@@ -174,6 +183,7 @@ type Dataset struct {
 	BodyWeights      []BodyWeight      `json:"body_weights"`
 	Profile          *Profile          `json:"profile,omitempty"`
 	BloodPressures   []BloodPressure   `json:"blood_pressures"`
+	BodyGirths       []BodyGirth       `json:"body_girths"`
 	RegimeTemplates  []RegimeDocument  `json:"regime_templates"`
 	ActiveRegime     *RegimeDocument   `json:"active_regime"`
 	Tombstones       []Tombstone       `json:"tombstones"`
@@ -191,6 +201,7 @@ func NewEmptyDataset() Dataset {
 		RunWorkouts:      []RunWorkout{},
 		BodyWeights:      []BodyWeight{},
 		BloodPressures:   []BloodPressure{},
+		BodyGirths:       []BodyGirth{},
 		RegimeTemplates:  []RegimeDocument{},
 		Tombstones:       []Tombstone{},
 	}

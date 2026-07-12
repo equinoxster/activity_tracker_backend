@@ -458,3 +458,76 @@ func TestContract_LoginRateLimitAndTokenExpiry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, http.StatusUnauthorized, authedGet())
 }
+
+func TestContract_BodyGirths(t *testing.T) {
+	ctx := context.Background()
+	container, err := tcpostgres.Run(ctx, "postgres:16-alpine",
+		tcpostgres.WithDatabase("training"),
+		tcpostgres.WithUsername("test"),
+		tcpostgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
+	)
+	require.NoError(t, err)
+	defer func() { _ = container.Terminate(ctx) }()
+
+	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+	require.NoError(t, store.Migrate(dsn))
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	pg := store.New(pool)
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20, false))
+	defer srv.Close()
+	token := createAndLogin(t, pg, srv.URL, "contract4", "pw")
+
+	push := func(doc string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/sync", strings.NewReader(doc))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		resp.Body.Close()
+	}
+	pull := func() model.Dataset {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/sync", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var ds model.Dataset
+		require.NoError(t, json.Unmarshal(body, &ds))
+		return ds
+	}
+
+	// Round-trip both kinds; chest uploaded first but waist sorts first per date.
+	push(`{"body_girths":[
+	  {"date":"2026-07-12","kind":"chest","mm":1010,"updated_at":1000},
+	  {"date":"2026-07-12","kind":"waist","mm":940,"updated_at":1000}]}`)
+	ds := pull()
+	require.Len(t, ds.BodyGirths, 2)
+	require.Equal(t, "waist", ds.BodyGirths[0].Kind)
+	require.Equal(t, 940, ds.BodyGirths[0].Mm)
+	require.Equal(t, "chest", ds.BodyGirths[1].Kind)
+
+	// LWW: older loses, newer wins.
+	push(`{"body_girths":[{"date":"2026-07-12","kind":"waist","mm":900,"updated_at":500}]}`)
+	require.Equal(t, 940, pull().BodyGirths[0].Mm)
+	push(`{"body_girths":[{"date":"2026-07-12","kind":"waist","mm":930,"updated_at":2000}]}`)
+	require.Equal(t, 930, pull().BodyGirths[0].Mm)
+
+	// Tombstone deletes waist only; stale re-upload stays dead; newer resurrects.
+	push(`{"tombstones":[{"entity":"body_girth","key":"2026-07-12|waist","deleted_at":3000}]}`)
+	ds = pull()
+	require.Len(t, ds.BodyGirths, 1)
+	require.Equal(t, "chest", ds.BodyGirths[0].Kind)
+	push(`{"body_girths":[{"date":"2026-07-12","kind":"waist","mm":935,"updated_at":2500}]}`)
+	require.Len(t, pull().BodyGirths, 1)
+	push(`{"body_girths":[{"date":"2026-07-12","kind":"waist","mm":935,"updated_at":3500}]}`)
+	require.Len(t, pull().BodyGirths, 2)
+}

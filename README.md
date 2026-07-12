@@ -106,6 +106,16 @@ or `evening`, `pulse` is optional (null when not entered):
   key for entity `blood_pressure`. Same strict-LWW rules as every other
   entity; readings are returned ordered by date, morning before evening.
 
+### Contract v3.3 (migration `0012_body_girths.sql`)
+
+**`body_girths`** — circumference readings in integer millimetres, one per
+(date, kind); `kind` is `waist` or `chest`:
+
+    "body_girths": [{"date": "2026-07-12", "kind": "waist", "mm": 940, "updated_at": 1770000000000}]
+
+- Key: `"<date>|<kind>"`, tombstone entity `body_girth`. Same strict-LWW
+  rules; returned ordered by date, waist before chest.
+
 ### Photos API (migration `0007_photos.sql`)
 
 Progression photos live OUTSIDE the sync document: JPEG files on the
