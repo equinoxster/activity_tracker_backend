@@ -121,6 +121,18 @@ metadata in Postgres. Bearer-authenticated, owner-scoped endpoints:
 
 Deleting a user cascades their photo rows and removes their photo directory.
 
+### Login protection & auditing
+
+Failed logins are rate limited: ≥ 5 failures within 60 s from one IP block that
+IP for 15 min, and from the 5th consecutive failure an account locks with
+exponential backoff (1 s doubling, capped at 15 min). Blocked requests get 429
+with `Retry-After`. All attempts land in `login_attempts`
+(`GET /api/admin/login-attempts` returns the last 100 plus active blocks —
+shown on the admin page). Tokens expire after 90 idle days (sliding renewal).
+Set `TRUST_PROXY=1` **only** behind a trusted reverse proxy so the real client
+IP (first `X-Forwarded-For` hop) is used for blocking. Full review:
+`docs/SECURITY.md`.
+
 Operations (deploy, certificates, backup, reset, troubleshooting): see `RUNBOOK.md`.
 
 ## Run
