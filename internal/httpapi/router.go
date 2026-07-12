@@ -27,6 +27,7 @@ func NewRouter(s store.Store, users UserStore, staticDir string, maxBody int64) 
 	admin.HandleFunc("POST /api/admin/users", h.AdminCreateUser)
 	admin.HandleFunc("PATCH /api/admin/users/{id}", h.AdminPatchUser)
 	admin.HandleFunc("DELETE /api/admin/users/{id}", h.AdminDeleteUser)
+	admin.HandleFunc("GET /api/admin/users/{id}/sync", h.AdminGetUserData)
 	protected.Handle("/api/admin/", RequireAdmin(admin))
 
 	root := http.NewServeMux()

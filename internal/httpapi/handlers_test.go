@@ -97,6 +97,15 @@ func (f *fakeUsers) GetUserByUsername(_ context.Context, username string) (*stor
 	return nil, "", nil
 }
 
+func (f *fakeUsers) GetUserByID(_ context.Context, id int64) (*store.User, error) {
+	u, ok := f.users[id]
+	if !ok {
+		return nil, nil
+	}
+	copyU := *u
+	return &copyU, nil
+}
+
 func (f *fakeUsers) ListUsers(_ context.Context) ([]store.User, error) {
 	out := []store.User{}
 	for _, u := range f.users {
@@ -397,5 +406,37 @@ func TestHealth_OpenAndStoreBacked(t *testing.T) {
 	resp, err = http.Get(env.srv.URL + "/api/health")
 	require.NoError(t, err)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	resp.Body.Close()
+}
+
+func TestAdmin_GetUserDataReadOnly(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.addUser(t, "boss", "pw", "admin")
+	target := env.addUser(t, "athlete", "pw", "user")
+	adminToken := env.login(t, "boss", "pw")
+	athleteToken := env.login(t, "athlete", "pw")
+
+	// Athlete logs a workout.
+	resp := env.request(t, http.MethodPost, "/api/workouts",
+		athleteToken, `{"type":"standard","started_at":1000,"updated_at":1}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+
+	// Admin browses it.
+	resp = env.request(t, http.MethodGet, "/api/admin/users/"+strconv.FormatInt(target.ID, 10)+"/sync", adminToken, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var ds model.Dataset
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&ds))
+	resp.Body.Close()
+	require.Len(t, ds.Workouts, 1)
+
+	// Unknown user -> 404.
+	resp = env.request(t, http.MethodGet, "/api/admin/users/9999/sync", adminToken, "")
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	resp.Body.Close()
+
+	// Non-admin -> 403.
+	resp = env.request(t, http.MethodGet, "/api/admin/users/"+strconv.FormatInt(target.ID, 10)+"/sync", athleteToken, "")
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 	resp.Body.Close()
 }

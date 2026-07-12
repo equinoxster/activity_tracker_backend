@@ -120,6 +120,31 @@ func (h *Handlers) AdminPatchUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// AdminGetUserData returns the target user's full dataset, read-only: there is
+// deliberately no admin write path for another user's data.
+func (h *Handlers) AdminGetUserData(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	u, err := h.users.GetUserByID(r.Context(), id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if u == nil {
+		writeJSONError(w, http.StatusNotFound, "no such user")
+		return
+	}
+	ds, err := h.store.LoadDataset(r.Context(), id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, ds)
+}
+
 func (h *Handlers) AdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
