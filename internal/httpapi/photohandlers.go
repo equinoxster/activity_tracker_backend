@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -68,6 +69,7 @@ func (h *Handlers) PostPhoto(w http.ResponseWriter, r *http.Request) {
 	userID := UserFrom(r).ID
 	userDir := filepath.Join(h.photosDir, strconv.FormatInt(userID, 10))
 	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		slog.Error("photo upload: create user dir", "dir", userDir, "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -78,6 +80,7 @@ func (h *Handlers) PostPhoto(w http.ResponseWriter, r *http.Request) {
 
 	out, err := os.Create(fullPath)
 	if err != nil {
+		slog.Error("photo upload: create file", "path", fullPath, "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -87,6 +90,7 @@ func (h *Handlers) PostPhoto(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			out.Close()
 			_ = os.Remove(fullPath)
+			slog.Error("photo upload: write header", "path", fullPath, "err", err)
 			writeJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -101,6 +105,7 @@ func (h *Handlers) PostPhoto(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "photo too large (max 10 MB)")
 			return
 		}
+		slog.Error("photo upload: stream body", "path", fullPath, "copyErr", err, "closeErr", closeErr)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -109,6 +114,7 @@ func (h *Handlers) PostPhoto(w http.ResponseWriter, r *http.Request) {
 	p, err := h.photos.CreatePhoto(r.Context(), userID, takenAt, relPath, size)
 	if err != nil {
 		_ = os.Remove(fullPath)
+		slog.Error("photo upload: insert row", "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
