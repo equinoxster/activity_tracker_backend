@@ -93,3 +93,109 @@ func TestContract_PushThenPull(t *testing.T) {
 	// /sync output must not carry a per-workout type field.
 	require.NotContains(t, string(body), `"type"`)
 }
+
+func TestContract_V2LWWAndTombstones(t *testing.T) {
+	ctx := context.Background()
+	container, err := tcpostgres.Run(ctx, "postgres:16-alpine",
+		tcpostgres.WithDatabase("training"),
+		tcpostgres.WithUsername("test"),
+		tcpostgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
+	)
+	require.NoError(t, err)
+	defer func() { _ = container.Terminate(ctx) }()
+
+	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+	require.NoError(t, store.Migrate(dsn))
+
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	srv := httptest.NewServer(NewRouter("secret", store.New(pool), 16<<20))
+	defer srv.Close()
+
+	post := func(path, body string) *http.Response {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("X-Api-Key", "secret")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		return resp
+	}
+	pull := func() model.Dataset {
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/sync", nil)
+		require.NoError(t, err)
+		req.Header.Set("X-Api-Key", "secret")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var ds model.Dataset
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&ds))
+		return ds
+	}
+
+	// Device A pushes v2 data including a regime.
+	respA := post("/sync", `{
+	  "moves":[{"name":"Squat","movement_height":"LOWER","movement_group":"LEGS","weight_note":"",
+	            "is_enabled":true,"laterality":"BILATERAL","tracking_mode":"WEIGHT","updated_at":100}],
+	  "workouts":[{"started_at":1000,"ended_at":2000,"duration_seconds":1,"updated_at":100,
+	               "entries":[{"move_name":"Squat","move_idx":1,"set_no":1,"reps":5,"weight":100.0,
+	                           "performed_at":1500,"side":"BOTH","duration_seconds":0}]}],
+	  "regime_templates":[{"name":"Block","total_loops":4,"loop_gap_days":2,"created_at":1,"updated_at":100,"slots":[]}],
+	  "active_regime":{"name":"Block","status":"ACTIVE","current_loop":1,"updated_at":100,"slots":[],"log":[]},
+	  "tombstones":[]
+	}`)
+	require.Equal(t, http.StatusOK, respA.StatusCode)
+	respA.Body.Close()
+
+	// Device B edits the workout (newer) and deletes the move (tombstone newer than move).
+	respB := post("/sync", `{
+	  "workouts":[{"started_at":1000,"ended_at":2000,"duration_seconds":1,"updated_at":200,
+	               "entries":[{"move_name":"Squat","move_idx":1,"set_no":1,"reps":8,"weight":100.0,
+	                           "performed_at":1500,"side":"BOTH","duration_seconds":0}]}],
+	  "active_regime":{"name":"Block","status":"ACTIVE","current_loop":2,"updated_at":200,"slots":[],"log":[]},
+	  "tombstones":[{"entity":"move","key":"squat","deleted_at":150}]
+	}`)
+	require.Equal(t, http.StatusOK, respB.StatusCode)
+	respB.Body.Close()
+
+	ds := pull()
+	require.Empty(t, ds.Moves, "tombstone must delete the older move")
+	require.Len(t, ds.Workouts, 1)
+	require.Equal(t, 8, ds.Workouts[0].Entries[0].Reps, "newer edit must win")
+	require.Len(t, ds.RegimeTemplates, 1)
+	require.NotNil(t, ds.ActiveRegime)
+	require.Contains(t, string(ds.ActiveRegime.Raw), `"current_loop":2`)
+	require.Len(t, ds.Tombstones, 1)
+
+	// A stale push (device A, older timestamps) changes nothing.
+	respC := post("/sync", `{
+	  "moves":[{"name":"Squat","movement_height":"LOWER","movement_group":"LEGS","weight_note":"",
+	            "is_enabled":true,"laterality":"BILATERAL","tracking_mode":"WEIGHT","updated_at":100}],
+	  "workouts":[{"started_at":1000,"ended_at":2000,"duration_seconds":1,"updated_at":100,
+	               "entries":[{"move_name":"Squat","move_idx":1,"set_no":1,"reps":5,"weight":100.0,
+	                           "performed_at":1500,"side":"BOTH","duration_seconds":0}]}]
+	}`)
+	require.Equal(t, http.StatusOK, respC.StatusCode)
+	respC.Body.Close()
+
+	ds = pull()
+	require.Empty(t, ds.Moves)
+	require.Equal(t, 8, ds.Workouts[0].Entries[0].Reps)
+
+	// Single-workout endpoint carries updated_at through the same LWW gate.
+	respD := post("/workouts", `{"type":"standard","started_at":1000,"ended_at":2000,
+	  "duration_seconds":1,"updated_at":300,
+	  "entries":[{"move_name":"Squat","move_idx":1,"set_no":1,"reps":9,"weight":100.0,
+	              "performed_at":1500,"side":"BOTH","duration_seconds":0}]}`)
+	require.Equal(t, http.StatusOK, respD.StatusCode)
+	respD.Body.Close()
+	ds = pull()
+	require.Equal(t, 9, ds.Workouts[0].Entries[0].Reps)
+}

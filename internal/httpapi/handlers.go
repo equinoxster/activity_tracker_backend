@@ -34,6 +34,7 @@ type workoutUpload struct {
 	TemplateName         string               `json:"template_name"`
 	Entries              []model.WorkoutEntry `json:"entries"`
 	Phases               []model.HiitPhase    `json:"phases"`
+	UpdatedAt            int64                `json:"updated_at"`
 }
 
 func (h *Handlers) PostWorkout(w http.ResponseWriter, r *http.Request) {
@@ -58,6 +59,7 @@ func (h *Handlers) PostWorkout(w http.ResponseWriter, r *http.Request) {
 			EndedAt:         up.EndedAt,
 			DurationSeconds: up.DurationSeconds,
 			Entries:         up.Entries,
+			UpdatedAt:       up.UpdatedAt,
 		}
 		if wo.Entries == nil {
 			wo.Entries = []model.WorkoutEntry{}
@@ -78,6 +80,7 @@ func (h *Handlers) PostWorkout(w http.ResponseWriter, r *http.Request) {
 			TotalRestSeconds:     up.TotalRestSeconds,
 			TemplateName:         up.TemplateName,
 			Phases:               up.Phases,
+			UpdatedAt:            up.UpdatedAt,
 		}
 		if hw.Phases == nil {
 			hw.Phases = []model.HiitPhase{}
