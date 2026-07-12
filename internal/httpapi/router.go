@@ -9,20 +9,31 @@ import (
 	"training-calculator-backup/internal/store"
 )
 
-// NewRouter builds the full HTTP handler: health (open), the protected API
-// behind X-Api-Key, and request logging around everything.
-func NewRouter(apiKey string, s store.Store, maxBody int64) http.Handler {
-	h := NewHandlers(s, maxBody)
+// NewRouter builds the full HTTP handler: the /api tree (login + health open,
+// the rest behind bearer auth, /api/admin additionally behind the admin role)
+// and the SPA static fallback for everything else.
+func NewRouter(s store.Store, users UserStore, staticDir string, maxBody int64) http.Handler {
+	h := NewHandlers(s, users, maxBody)
 
 	protected := http.NewServeMux()
-	protected.HandleFunc("POST /workouts", h.PostWorkout)
-	protected.HandleFunc("POST /moves", h.PostMoves)
-	protected.HandleFunc("GET /sync", h.GetSync)
-	protected.HandleFunc("POST /sync", h.PostSync)
+	protected.HandleFunc("POST /api/auth/logout", h.Logout)
+	protected.HandleFunc("GET /api/auth/me", h.Me)
+	protected.HandleFunc("POST /api/workouts", h.PostWorkout)
+	protected.HandleFunc("GET /api/sync", h.GetSync)
+	protected.HandleFunc("POST /api/sync", h.PostSync)
+
+	admin := http.NewServeMux()
+	admin.HandleFunc("GET /api/admin/users", h.AdminListUsers)
+	admin.HandleFunc("POST /api/admin/users", h.AdminCreateUser)
+	admin.HandleFunc("PATCH /api/admin/users/{id}", h.AdminPatchUser)
+	admin.HandleFunc("DELETE /api/admin/users/{id}", h.AdminDeleteUser)
+	protected.Handle("/api/admin/", RequireAdmin(admin))
 
 	root := http.NewServeMux()
-	root.HandleFunc("GET /health", h.Health)
-	root.Handle("/", APIKeyAuth(apiKey, protected))
+	root.HandleFunc("GET /api/health", h.Health)
+	root.HandleFunc("POST /api/auth/login", h.Login)
+	root.Handle("/api/", BearerAuth(users, protected))
+	root.Handle("/", spaHandler(staticDir))
 
 	return logging(root)
 }

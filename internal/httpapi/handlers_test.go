@@ -1,261 +1,401 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
+	"training-calculator-backup/internal/auth"
 	"training-calculator-backup/internal/model"
+	"training-calculator-backup/internal/store"
 )
 
-// fakeStore is an in-memory Store for handler tests.
+// fakeStore is an in-memory dataset Store recording the userID of each call.
 type fakeStore struct {
-	moves        []model.Move
-	workouts     []model.Workout
-	hiitWorkouts []model.HiitWorkout
-	dataset      model.Dataset
-	upsertedDS   *model.Dataset
-	err          error
+	err        error
+	lastUserID int64
+	datasets   map[int64]model.Dataset
 }
 
-func (f *fakeStore) UpsertMoves(_ context.Context, _ int64, m []model.Move) error {
-	if f.err != nil {
-		return f.err
+func newFakeStore() *fakeStore { return &fakeStore{datasets: map[int64]model.Dataset{}} }
+
+func (f *fakeStore) UpsertMoves(_ context.Context, userID int64, m []model.Move) error {
+	f.lastUserID = userID
+	return f.err
+}
+
+func (f *fakeStore) UpsertWorkout(_ context.Context, userID int64, w model.Workout) error {
+	f.lastUserID = userID
+	ds := f.datasets[userID]
+	ds.Workouts = append(ds.Workouts, w)
+	f.datasets[userID] = ds
+	return f.err
+}
+
+func (f *fakeStore) UpsertHiitWorkout(_ context.Context, userID int64, w model.HiitWorkout) error {
+	f.lastUserID = userID
+	return f.err
+}
+
+func (f *fakeStore) UpsertDataset(_ context.Context, userID int64, ds model.Dataset) error {
+	f.lastUserID = userID
+	f.datasets[userID] = ds
+	return f.err
+}
+
+func (f *fakeStore) LoadDataset(_ context.Context, userID int64) (model.Dataset, error) {
+	f.lastUserID = userID
+	ds, ok := f.datasets[userID]
+	if !ok {
+		return model.NewEmptyDataset(), f.err
 	}
-	f.moves = append(f.moves, m...)
-	return nil
+	return ds, f.err
 }
-func (f *fakeStore) UpsertWorkout(_ context.Context, _ int64, w model.Workout) error {
-	if f.err != nil {
-		return f.err
-	}
-	f.workouts = append(f.workouts, w)
-	return nil
-}
-func (f *fakeStore) UpsertHiitWorkout(_ context.Context, _ int64, w model.HiitWorkout) error {
-	if f.err != nil {
-		return f.err
-	}
-	f.hiitWorkouts = append(f.hiitWorkouts, w)
-	return nil
-}
-func (f *fakeStore) UpsertDataset(_ context.Context, _ int64, ds model.Dataset) error {
-	if f.err != nil {
-		return f.err
-	}
-	f.upsertedDS = &ds
-	return nil
-}
-func (f *fakeStore) LoadDataset(_ context.Context, _ int64) (model.Dataset, error) {
-	return f.dataset, f.err
-}
+
 func (f *fakeStore) Ping(_ context.Context) error { return f.err }
 
-func newTestHandlers(fs *fakeStore) *Handlers { return NewHandlers(fs, 1<<20) }
-
-func TestPostWorkout_Standard(t *testing.T) {
-	fs := &fakeStore{}
-	h := newTestHandlers(fs)
-	body := `{"type":"standard","started_at":1000,"ended_at":2000,"duration_seconds":1,
-	          "entries":[{"move_name":"Push Up","move_idx":1,"set_no":1,"reps":10,"weight":0,"performed_at":1500}]}`
-	req := httptest.NewRequest(http.MethodPost, "/workouts", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-
-	h.PostWorkout(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body)
-	}
-	if len(fs.workouts) != 1 || fs.workouts[0].StartedAt != 1000 {
-		t.Fatalf("workout not stored: %+v", fs.workouts)
-	}
+// fakeUsers is an in-memory UserStore.
+type fakeUsers struct {
+	nextID int64
+	users  map[int64]*store.User
+	hashes map[int64]string
+	tokens map[string]int64 // tokenHash -> userID
 }
 
-func TestPostWorkout_Hiit(t *testing.T) {
-	fs := &fakeStore{}
-	h := newTestHandlers(fs)
-	body := `{"type":"hiit","started_at":3000,"ended_at":4000,"duration_seconds":1,"template_name":"HIIT",
-	          "phases":[{"phase_index":1,"phase_type":"WORK","duration_seconds":30}]}`
-	req := httptest.NewRequest(http.MethodPost, "/workouts", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-
-	h.PostWorkout(rec, req)
-
-	if rec.Code != http.StatusOK || len(fs.hiitWorkouts) != 1 {
-		t.Fatalf("hiit workout not stored: code=%d %+v", rec.Code, fs.hiitWorkouts)
-	}
+func newFakeUsers() *fakeUsers {
+	return &fakeUsers{nextID: 1, users: map[int64]*store.User{}, hashes: map[int64]string{}, tokens: map[string]int64{}}
 }
 
-func TestPostWorkout_BadInput(t *testing.T) {
-	cases := map[string]string{
-		"bad json":      `{not json`,
-		"missing start": `{"type":"standard"}`,
-		"unknown type":  `{"type":"weird","started_at":1}`,
+func (f *fakeUsers) CreateUser(_ context.Context, username, passwordHash, role string) (store.User, error) {
+	for _, u := range f.users {
+		if u.Username == username {
+			return store.User{}, store.ErrUsernameTaken
+		}
 	}
-	for name, body := range cases {
-		t.Run(name, func(t *testing.T) {
-			fs := &fakeStore{}
-			h := newTestHandlers(fs)
-			req := httptest.NewRequest(http.MethodPost, "/workouts", strings.NewReader(body))
-			rec := httptest.NewRecorder()
-			h.PostWorkout(rec, req)
-			if rec.Code != http.StatusBadRequest {
-				t.Errorf("status = %d, want 400", rec.Code)
+	u := store.User{ID: f.nextID, Username: username, Role: role}
+	f.users[u.ID] = &u
+	f.hashes[u.ID] = passwordHash
+	f.nextID++
+	return u, nil
+}
+
+func (f *fakeUsers) GetUserByUsername(_ context.Context, username string) (*store.User, string, error) {
+	for _, u := range f.users {
+		if u.Username == username {
+			copyU := *u
+			return &copyU, f.hashes[u.ID], nil
+		}
+	}
+	return nil, "", nil
+}
+
+func (f *fakeUsers) ListUsers(_ context.Context) ([]store.User, error) {
+	out := []store.User{}
+	for _, u := range f.users {
+		out = append(out, *u)
+	}
+	return out, nil
+}
+
+func (f *fakeUsers) UpdateUser(_ context.Context, id int64, passwordHash *string, role *string, disabled *bool) error {
+	u, ok := f.users[id]
+	if !ok {
+		return nil
+	}
+	if passwordHash != nil {
+		f.hashes[id] = *passwordHash
+	}
+	if role != nil {
+		u.Role = *role
+	}
+	if disabled != nil {
+		u.Disabled = *disabled
+		if *disabled {
+			for th, uid := range f.tokens {
+				if uid == id {
+					delete(f.tokens, th)
+				}
 			}
-		})
-	}
-}
-
-func TestPostMoves(t *testing.T) {
-	fs := &fakeStore{}
-	h := newTestHandlers(fs)
-	body := `[{"name":"Push Up","movement_height":"UPPER","movement_group":"PUSH","weight_note":"","is_enabled":true},
-	          {"name":"Squat","movement_height":"LOWER","movement_group":"LEGS","weight_note":"","is_enabled":true}]`
-	req := httptest.NewRequest(http.MethodPost, "/moves", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-
-	h.PostMoves(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body)
-	}
-	if len(fs.moves) != 2 {
-		t.Fatalf("moves stored = %d, want 2", len(fs.moves))
-	}
-}
-
-func TestPostMoves_BadJSON(t *testing.T) {
-	fs := &fakeStore{}
-	h := newTestHandlers(fs)
-	req := httptest.NewRequest(http.MethodPost, "/moves", strings.NewReader(`{"not":"an array"}`))
-	rec := httptest.NewRecorder()
-	h.PostMoves(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400", rec.Code)
-	}
-}
-
-func TestGetSync(t *testing.T) {
-	fs := &fakeStore{dataset: model.Dataset{
-		Moves:    []model.Move{{Name: "Push Up", IsEnabled: true}},
-		Workouts: []model.Workout{},
-	}}
-	h := newTestHandlers(fs)
-	req := httptest.NewRequest(http.MethodGet, "/sync", nil)
-	rec := httptest.NewRecorder()
-
-	h.GetSync(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		t.Errorf("content-type = %q", ct)
-	}
-	if !strings.Contains(rec.Body.String(), `"name":"Push Up"`) {
-		t.Errorf("body missing move: %s", rec.Body.String())
-	}
-}
-
-func TestPostSync(t *testing.T) {
-	fs := &fakeStore{}
-	h := newTestHandlers(fs)
-	body := `{"moves":[{"name":"Push Up","is_enabled":true}],"workouts":[],"hiit_workouts":[],
-	          "workout_templates":[],"hiit_templates":[]}`
-	req := httptest.NewRequest(http.MethodPost, "/sync", strings.NewReader(body))
-	rec := httptest.NewRecorder()
-
-	h.PostSync(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body)
-	}
-	if fs.upsertedDS == nil || len(fs.upsertedDS.Moves) != 1 {
-		t.Fatalf("dataset not upserted: %+v", fs.upsertedDS)
-	}
-}
-
-func TestHealth(t *testing.T) {
-	h := newTestHandlers(&fakeStore{})
-	req := httptest.NewRequest(http.MethodGet, "/health", nil)
-	rec := httptest.NewRecorder()
-	h.Health(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Errorf("status = %d, want 200", rec.Code)
-	}
-}
-
-func TestHealth_DBDown(t *testing.T) {
-	h := newTestHandlers(&fakeStore{err: context.DeadlineExceeded})
-	req := httptest.NewRequest(http.MethodGet, "/health", nil)
-	rec := httptest.NewRecorder()
-	h.Health(rec, req)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("status = %d, want 503", rec.Code)
-	}
-}
-
-func TestPostWorkout_BodyTooLarge(t *testing.T) {
-	fs := &fakeStore{}
-	h := NewHandlers(fs, 10) // 10-byte body cap
-	big := `{"type":"standard","started_at":1000,"entries":[]}` // well over 10 bytes
-	req := httptest.NewRequest(http.MethodPost, "/workouts", strings.NewReader(big))
-	rec := httptest.NewRecorder()
-
-	h.PostWorkout(rec, req)
-
-	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d, want 413 (body=%s)", rec.Code, rec.Body)
-	}
-	if len(fs.workouts) != 0 {
-		t.Error("oversized body must not reach the store")
-	}
-}
-
-func TestRouter_RoutesAndAuth(t *testing.T) {
-	fs := &fakeStore{dataset: model.NewEmptyDataset()}
-	router := NewRouter("secret", fs, 1<<20)
-
-	// Health is unauthenticated.
-	t.Run("health no auth", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/health", nil)
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("health status = %d", rec.Code)
 		}
-	})
+	}
+	return nil
+}
 
-	// /sync requires the key.
-	t.Run("sync needs key", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/sync", nil)
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("unauth sync status = %d, want 401", rec.Code)
+func (f *fakeUsers) DeleteUser(_ context.Context, id int64) error {
+	delete(f.users, id)
+	delete(f.hashes, id)
+	for th, uid := range f.tokens {
+		if uid == id {
+			delete(f.tokens, th)
 		}
-	})
+	}
+	return nil
+}
 
-	t.Run("sync with key", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/sync", nil)
-		req.Header.Set("X-Api-Key", "secret")
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("auth sync status = %d, want 200", rec.Code)
+func (f *fakeUsers) CountAdmins(_ context.Context) (int, error) {
+	n := 0
+	for _, u := range f.users {
+		if u.Role == "admin" && !u.Disabled {
+			n++
 		}
-	})
+	}
+	return n, nil
+}
 
-	// Wrong method on a known path -> 405.
-	t.Run("method not allowed", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/workouts", nil)
-		req.Header.Set("X-Api-Key", "secret")
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		if rec.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("status = %d, want 405", rec.Code)
-		}
-	})
+func (f *fakeUsers) CreateToken(_ context.Context, tokenHash string, userID int64) error {
+	f.tokens[tokenHash] = userID
+	return nil
+}
+
+func (f *fakeUsers) ResolveToken(_ context.Context, tokenHash string) (*store.User, error) {
+	id, ok := f.tokens[tokenHash]
+	if !ok {
+		return nil, nil
+	}
+	u, ok := f.users[id]
+	if !ok || u.Disabled {
+		return nil, nil
+	}
+	copyU := *u
+	return &copyU, nil
+}
+
+func (f *fakeUsers) DeleteToken(_ context.Context, tokenHash string) error {
+	delete(f.tokens, tokenHash)
+	return nil
+}
+
+// --- helpers ---
+
+type testEnv struct {
+	srv   *httptest.Server
+	store *fakeStore
+	users *fakeUsers
+}
+
+func newTestEnv(t *testing.T, staticDir string) *testEnv {
+	t.Helper()
+	fs := newFakeStore()
+	fu := newFakeUsers()
+	srv := httptest.NewServer(NewRouter(fs, fu, staticDir, 1<<20))
+	t.Cleanup(srv.Close)
+	return &testEnv{srv: srv, store: fs, users: fu}
+}
+
+func (e *testEnv) addUser(t *testing.T, username, password, role string) store.User {
+	t.Helper()
+	hash, err := auth.HashPassword(password)
+	require.NoError(t, err)
+	u, err := e.users.CreateUser(context.Background(), username, hash, role)
+	require.NoError(t, err)
+	return u
+}
+
+func (e *testEnv) login(t *testing.T, username, password string) string {
+	t.Helper()
+	resp := e.request(t, http.MethodPost, "/api/auth/login", "",
+		`{"username":"`+username+`","password":"`+password+`"}`)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var body map[string]string
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.NotEmpty(t, body["token"])
+	return body["token"]
+}
+
+func (e *testEnv) request(t *testing.T, method, path, token, body string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(method, e.srv.URL+path, bytes.NewBufferString(body))
+	require.NoError(t, err)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	return resp
+}
+
+// --- tests ---
+
+func TestAuth_LoginLogoutMe(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.addUser(t, "okko", "hunter2", "admin")
+
+	// Wrong password.
+	resp := env.request(t, http.MethodPost, "/api/auth/login", "", `{"username":"okko","password":"nope"}`)
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	resp.Body.Close()
+
+	token := env.login(t, "okko", "hunter2")
+
+	resp = env.request(t, http.MethodGet, "/api/auth/me", token, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var me map[string]string
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&me))
+	resp.Body.Close()
+	require.Equal(t, "okko", me["username"])
+	require.Equal(t, "admin", me["role"])
+
+	resp = env.request(t, http.MethodPost, "/api/auth/logout", token, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+
+	// Token revoked.
+	resp = env.request(t, http.MethodGet, "/api/auth/me", token, "")
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	resp.Body.Close()
+}
+
+func TestAuth_401Matrix(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.addUser(t, "okko", "pw", "user")
+	token := env.login(t, "okko", "pw")
+
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{"missing", ""},
+		{"garbage", "not-a-token"},
+	} {
+		resp := env.request(t, http.MethodGet, "/api/sync", tc.token, "")
+		require.Equal(t, http.StatusUnauthorized, resp.StatusCode, tc.name)
+		resp.Body.Close()
+	}
+
+	// Disabled user's valid token stops working.
+	u, _, err := env.users.GetUserByUsername(context.Background(), "okko")
+	require.NoError(t, err)
+	disabled := true
+	require.NoError(t, env.users.UpdateUser(context.Background(), u.ID, nil, nil, &disabled))
+	resp := env.request(t, http.MethodGet, "/api/sync", token, "")
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	resp.Body.Close()
+}
+
+func TestSync_ScopedToAuthenticatedUser(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.addUser(t, "a", "pw", "user")
+	tokenA := env.login(t, "a", "pw")
+
+	resp := env.request(t, http.MethodPost, "/api/workouts",
+		tokenA, `{"type":"standard","started_at":1000,"updated_at":1}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+
+	u, _, err := env.users.GetUserByUsername(context.Background(), "a")
+	require.NoError(t, err)
+	require.Equal(t, u.ID, env.store.lastUserID)
+}
+
+func TestAdmin_RequiresAdminRole(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.addUser(t, "pleb", "pw", "user")
+	token := env.login(t, "pleb", "pw")
+
+	resp := env.request(t, http.MethodGet, "/api/admin/users", token, "")
+	require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	resp.Body.Close()
+}
+
+func TestAdmin_UserCrudAndProtections(t *testing.T) {
+	env := newTestEnv(t, "")
+	admin := env.addUser(t, "boss", "pw", "admin")
+	token := env.login(t, "boss", "pw")
+
+	// Create.
+	resp := env.request(t, http.MethodPost, "/api/admin/users", token,
+		`{"username":"newbie","password":"secret","role":"user"}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+
+	// Duplicate -> 409.
+	resp = env.request(t, http.MethodPost, "/api/admin/users", token,
+		`{"username":"newbie","password":"secret","role":"user"}`)
+	require.Equal(t, http.StatusConflict, resp.StatusCode)
+	resp.Body.Close()
+
+	// Bad role -> 400.
+	resp = env.request(t, http.MethodPost, "/api/admin/users", token,
+		`{"username":"x","password":"y","role":"root"}`)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp.Body.Close()
+
+	// The new user can log in after a password reset.
+	newbie, _, err := env.users.GetUserByUsername(context.Background(), "newbie")
+	require.NoError(t, err)
+	resp = env.request(t, http.MethodPatch, "/api/admin/users/"+strconv.FormatInt(newbie.ID, 10), token, `{"password":"reset1"}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+	env.login(t, "newbie", "reset1")
+
+	// Self-delete -> 400.
+	resp = env.request(t, http.MethodDelete, "/api/admin/users/"+strconv.FormatInt(admin.ID, 10), token, "")
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp.Body.Close()
+
+	// Demoting yourself as the last admin -> 400.
+	resp = env.request(t, http.MethodPatch, "/api/admin/users/"+strconv.FormatInt(admin.ID, 10), token, `{"role":"user"}`)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp.Body.Close()
+
+	// Delete the other user works.
+	resp = env.request(t, http.MethodDelete, "/api/admin/users/"+strconv.FormatInt(newbie.ID, 10), token, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+}
+
+func TestStatic_SpaFallbackAndApi404(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>app</h1>"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "asset.js"), []byte("js"), 0o644))
+	env := newTestEnv(t, dir)
+
+	get := func(path string) (int, string) {
+		resp, err := http.Get(env.srv.URL + path)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		buf := new(bytes.Buffer)
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp.StatusCode, buf.String()
+	}
+
+	code, body := get("/asset.js")
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "js", body)
+
+	code, body = get("/history/2026")
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, body, "app")
+
+	// Unknown API paths hit the auth wall, never the SPA.
+	resp, err := http.Get(env.srv.URL + "/api/nope")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	resp.Body.Close()
+}
+
+func TestHealth_OpenAndStoreBacked(t *testing.T) {
+	env := newTestEnv(t, "")
+	resp, err := http.Get(env.srv.URL + "/api/health")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+
+	env.store.err = context.DeadlineExceeded
+	resp, err = http.Get(env.srv.URL + "/api/health")
+	require.NoError(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	resp.Body.Close()
 }

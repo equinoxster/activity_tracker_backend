@@ -11,16 +11,13 @@ import (
 // Handlers holds dependencies for the HTTP handlers.
 type Handlers struct {
 	store   store.Store
+	users   UserStore
 	maxBody int64
 }
 
-func NewHandlers(s store.Store, maxBody int64) *Handlers {
-	return &Handlers{store: s, maxBody: maxBody}
+func NewHandlers(s store.Store, users UserStore, maxBody int64) *Handlers {
+	return &Handlers{store: s, users: users, maxBody: maxBody}
 }
-
-// Temporary single-user scope; the bearer-auth change replaces this with the
-// authenticated user from the request context.
-const legacyUserID int64 = 1
 
 // workoutUpload is the POST /workouts request: a standard or HIIT workout,
 // discriminated by Type. It is the only HTTP-specific DTO; everything else
@@ -68,7 +65,7 @@ func (h *Handlers) PostWorkout(w http.ResponseWriter, r *http.Request) {
 		if wo.Entries == nil {
 			wo.Entries = []model.WorkoutEntry{}
 		}
-		if err := h.store.UpsertWorkout(r.Context(), legacyUserID, wo); err != nil {
+		if err := h.store.UpsertWorkout(r.Context(), UserFrom(r).ID, wo); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -89,7 +86,7 @@ func (h *Handlers) PostWorkout(w http.ResponseWriter, r *http.Request) {
 		if hw.Phases == nil {
 			hw.Phases = []model.HiitPhase{}
 		}
-		if err := h.store.UpsertHiitWorkout(r.Context(), legacyUserID, hw); err != nil {
+		if err := h.store.UpsertHiitWorkout(r.Context(), UserFrom(r).ID, hw); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
@@ -101,25 +98,8 @@ func (h *Handlers) PostWorkout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (h *Handlers) PostMoves(w http.ResponseWriter, r *http.Request) {
-	var moves []model.Move
-	if tooLarge, err := decodeJSON(w, r, h.maxBody, &moves); err != nil {
-		if tooLarge {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "request too large")
-			return
-		}
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON body: expected an array of moves")
-		return
-	}
-	if err := h.store.UpsertMoves(r.Context(), legacyUserID, moves); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-}
-
 func (h *Handlers) GetSync(w http.ResponseWriter, r *http.Request) {
-	ds, err := h.store.LoadDataset(r.Context(), legacyUserID)
+	ds, err := h.store.LoadDataset(r.Context(), UserFrom(r).ID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -137,7 +117,7 @@ func (h *Handlers) PostSync(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := h.store.UpsertDataset(r.Context(), legacyUserID, ds); err != nil {
+	if err := h.store.UpsertDataset(r.Context(), UserFrom(r).ID, ds); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
