@@ -20,35 +20,35 @@ type fakeStore struct {
 	err          error
 }
 
-func (f *fakeStore) UpsertMoves(_ context.Context, m []model.Move) error {
+func (f *fakeStore) UpsertMoves(_ context.Context, _ int64, m []model.Move) error {
 	if f.err != nil {
 		return f.err
 	}
 	f.moves = append(f.moves, m...)
 	return nil
 }
-func (f *fakeStore) UpsertWorkout(_ context.Context, w model.Workout) error {
+func (f *fakeStore) UpsertWorkout(_ context.Context, _ int64, w model.Workout) error {
 	if f.err != nil {
 		return f.err
 	}
 	f.workouts = append(f.workouts, w)
 	return nil
 }
-func (f *fakeStore) UpsertHiitWorkout(_ context.Context, w model.HiitWorkout) error {
+func (f *fakeStore) UpsertHiitWorkout(_ context.Context, _ int64, w model.HiitWorkout) error {
 	if f.err != nil {
 		return f.err
 	}
 	f.hiitWorkouts = append(f.hiitWorkouts, w)
 	return nil
 }
-func (f *fakeStore) UpsertDataset(_ context.Context, ds model.Dataset) error {
+func (f *fakeStore) UpsertDataset(_ context.Context, _ int64, ds model.Dataset) error {
 	if f.err != nil {
 		return f.err
 	}
 	f.upsertedDS = &ds
 	return nil
 }
-func (f *fakeStore) LoadDataset(_ context.Context) (model.Dataset, error) {
+func (f *fakeStore) LoadDataset(_ context.Context, _ int64) (model.Dataset, error) {
 	return f.dataset, f.err
 }
 func (f *fakeStore) Ping(_ context.Context) error { return f.err }
