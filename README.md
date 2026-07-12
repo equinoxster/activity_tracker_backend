@@ -35,12 +35,31 @@ Multi-device last-write-wins sync. Every item carries a client-set `updated_at`
 v1 clients still work: their payloads parse with `updated_at = 0`, so new
 items insert but existing ones are never overwritten.
 
-Operations (deploy, backup, reset, troubleshooting): see `RUNBOOK.md`.
+### Contract v3 (migration `0004_users.sql`)
+
+Multi-user with bearer-token auth. The sync document shape is unchanged; the
+user is implied by the token, and every endpoint moved under `/api`:
+
+- Open: `POST /api/auth/login` (`{username,password}` → `{token,username,role}`),
+  `GET /api/health`
+- Authenticated (`Authorization: Bearer <token>`): `POST /api/auth/logout`,
+  `GET /api/auth/me`, `GET/POST /api/sync`, `POST /api/workouts`
+- Admin only: `GET/POST /api/admin/users`, `PATCH /api/admin/users/{id}`
+  (`{password?,role?,disabled?}`), `DELETE /api/admin/users/{id}` (cascades
+  the user's data; self-delete and demoting/disabling the last admin → 400)
+
+Passwords are bcrypt-hashed; tokens are opaque (server stores the sha256) and
+revocable. `X-Api-Key` and `POST /moves` are retired. The server serves TLS
+when `TLS_CERT_FILE`/`TLS_KEY_FILE` are set and hosts the webapp build from
+`STATIC_DIR` with SPA fallback. First boot seeds an admin from
+`ADMIN_USERNAME`/`ADMIN_PASSWORD`.
+
+Operations (deploy, certificates, backup, reset, troubleshooting): see `RUNBOOK.md`.
 
 ## Run
 
-    export BACKUP_API_KEY=change-me
     export DATABASE_URL=postgres://test:test@localhost:5432/training?sslmode=disable
+    export ADMIN_USERNAME=okko ADMIN_PASSWORD=change-me   # first boot only
     go run ./cmd/server
 
 ## Test (requires Docker)

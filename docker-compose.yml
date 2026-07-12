@@ -16,11 +16,19 @@ services:
   server:
     build: .
     environment:
-      BACKUP_API_KEY: ${BACKUP_API_KEY:?set BACKUP_API_KEY}
       DATABASE_URL: postgres://training:training@db:5432/training?sslmode=disable
-      PORT: "8080"
+      PORT: "8443"
+      TLS_CERT_FILE: /certs/cert.pem
+      TLS_KEY_FILE: /certs/key.pem
+      STATIC_DIR: /webapp
+      # Only required on first boot (empty users table); keep them in .env.
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     ports:
-      - "8080:8080"
+      - "8443:8443"
+    volumes:
+      - ./certs:/certs:ro
+      - ./webapp-dist:/webapp:ro
     depends_on:
       db:
         condition: service_healthy
