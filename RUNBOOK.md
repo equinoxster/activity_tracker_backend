@@ -99,6 +99,83 @@ server repopulates from the device.
 | App: certificate error | The mkcert CA is not installed on that device — install `rootCA.pem` (see First deployment step 3). |
 | Phone can't reach the server at all | Host firewall. On the current host (UFW): `sudo ufw allow from <lan-subnet> to any port 8443 proto tcp`. Note Docker-published ports often bypass UFW anyway — test `https://<host-ip>:8443/api/health` from the phone first. |
 
+## Serving on the internet with a real certificate
+
+The LAN setup uses mkcert because no public authority will sign a certificate
+for a private IP. On the internet you get a free, automatically renewed
+certificate from Let's Encrypt instead — every device trusts it out of the
+box, so the mkcert CA installs are no longer needed.
+
+**What you need:** a domain name (any registrar, or a free dynamic-DNS name
+like DuckDNS if your home IP changes), an A record pointing at your public
+IP, and ports 80 + 443 forwarded on your router to this machine.
+
+**What changes:** put Caddy in front. Caddy obtains and renews the
+certificate automatically; the Go server drops back to plain HTTP inside the
+Docker network (TLS terminates at Caddy).
+
+1. `Caddyfile` next to `docker-compose.yml` (replace the domain):
+
+   ```
+   training.example.com {
+       reverse_proxy server:8080
+   }
+   ```
+
+2. Compose changes — server loses TLS + published port, Caddy is added:
+
+   ```yaml
+   server:
+     build: .
+     environment:
+       DATABASE_URL: postgres://training:training@db:5432/training?sslmode=disable
+       PORT: "8080"                       # plain HTTP, internal only
+       STATIC_DIR: /webapp
+       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+     volumes:
+       - ./webapp-dist:/webapp:ro
+     depends_on:
+       db:
+         condition: service_healthy
+     # no ports: — only Caddy is reachable from outside
+
+   caddy:
+     image: caddy:2-alpine
+     ports:
+       - "80:80"
+       - "443:443"
+     volumes:
+       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+       - caddy_data:/data          # keeps the issued certificates
+     depends_on:
+       - server
+   ```
+
+   and add `caddy_data:` under `volumes:`.
+
+3. Firewall: `sudo ufw allow 80,443/tcp` (Let's Encrypt needs 80 for
+   issuance; everything else redirects to 443).
+
+4. Client changes: in the app and browser use `https://training.example.com`
+   (no port). Remove nothing — the app's network security config already
+   trusts public CAs; the mkcert CA on devices simply becomes unused.
+
+**Hardening before exposing it** (the login is your only wall):
+
+- Long, unique passwords for every account; rotate the bootstrap admin's.
+- Postgres stays unpublished (it already is — only `server` reaches it).
+- Add basic rate limiting in the Caddyfile if you ever see brute-force noise.
+- Keep backups (`pg_dump` section above) on a schedule.
+- Update occasionally: `git pull && docker compose up -d --build` plus
+  `docker compose pull` for Postgres/Caddy images.
+
+**Simpler alternative — VPN instead of exposure:** if only your own devices
+need access, Tailscale (or WireGuard) is less attack surface than an open
+port: install it on the server and phones, keep the LAN compose setup, and
+use the tailnet address. `tailscale cert` can even issue a real certificate
+for the machine's tailnet name, replacing mkcert without opening any ports.
+
 ## What the server stores
 
 Per user: one row per move / template / regime template (keyed by name,
