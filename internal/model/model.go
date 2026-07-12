@@ -148,6 +148,22 @@ type BodyWeight struct {
 	UpdatedAt int64  `json:"updated_at"`
 }
 
+// Profile is the single-value user profile (currently just height in cm; nil = not set).
+type Profile struct {
+	HeightCm  *int  `json:"height_cm"`
+	UpdatedAt int64 `json:"updated_at"`
+}
+
+// BloodPressure is one reading, keyed by (date, slot). Slot: "morning" | "evening".
+type BloodPressure struct {
+	Date      string `json:"date"`
+	Slot      string `json:"slot"`
+	Systolic  int    `json:"systolic"`
+	Diastolic int    `json:"diastolic"`
+	Pulse     *int   `json:"pulse"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
 type Dataset struct {
 	Moves            []Move            `json:"moves"`
 	WorkoutTemplates []WorkoutTemplate `json:"workout_templates"`
@@ -156,6 +172,8 @@ type Dataset struct {
 	HiitWorkouts     []HiitWorkout     `json:"hiit_workouts"`
 	RunWorkouts      []RunWorkout      `json:"run_workouts"`
 	BodyWeights      []BodyWeight      `json:"body_weights"`
+	Profile          *Profile          `json:"profile,omitempty"`
+	BloodPressures   []BloodPressure   `json:"blood_pressures"`
 	RegimeTemplates  []RegimeDocument  `json:"regime_templates"`
 	ActiveRegime     *RegimeDocument   `json:"active_regime"`
 	Tombstones       []Tombstone       `json:"tombstones"`
@@ -172,6 +190,7 @@ func NewEmptyDataset() Dataset {
 		HiitWorkouts:     []HiitWorkout{},
 		RunWorkouts:      []RunWorkout{},
 		BodyWeights:      []BodyWeight{},
+		BloodPressures:   []BloodPressure{},
 		RegimeTemplates:  []RegimeDocument{},
 		Tombstones:       []Tombstone{},
 	}
