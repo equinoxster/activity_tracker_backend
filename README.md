@@ -81,6 +81,28 @@ always stored in grams, one per calendar date:
 - Additive: v3 clients that never send the array are unaffected — a missing
   array is treated as empty and never deletes anything (only tombstones do).
 
+### Contract v3.2 (migrations `0008_user_profiles.sql`, `0009_blood_pressures.sql`)
+
+Adds one optional object and one array to the sync document.
+
+**`profile`** — single-value user profile (currently just height, integer cm):
+
+    "profile": {"height_cm": 178, "updated_at": 1770000000000}
+
+- No key, no tombstone: one row per user. Strictly newer `updated_at` wins;
+  clearing height is `"height_cm": null` with a newer stamp. A document
+  without `profile` leaves the stored one untouched.
+
+**`blood_pressures`** — one reading per (date, slot); `slot` is `morning`
+or `evening`, `pulse` is optional (null when not entered):
+
+    "blood_pressures": [{"date": "2026-07-12", "slot": "morning",
+       "systolic": 128, "diastolic": 82, "pulse": 65, "updated_at": 1770000000000}]
+
+- Key: `"<date>|<slot>"` (e.g. `2026-07-12|morning`), used as the tombstone
+  key for entity `blood_pressure`. Same strict-LWW rules as every other
+  entity; readings are returned ordered by date, morning before evening.
+
 ### Photos API (migration `0007_photos.sql`)
 
 Progression photos live OUTSIDE the sync document: JPEG files on the
