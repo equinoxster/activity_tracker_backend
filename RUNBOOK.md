@@ -74,6 +74,8 @@ server repopulates from the device.
 | Migration error in logs | `docker compose logs server \| grep -i goose`. A fresh `down -v` + `up` recreates the schema from scratch. |
 | Devices show different data | Sync is last-write-wins by device clock — check both devices have sane clocks, then Sync now on both, twice (push A → pull B → push B → pull A). |
 | Old app version (pre-v2) | Still accepted: its uploads insert new items but never overwrite existing ones, and it ignores the regime/tombstone sections on pull. |
+| App: "cleartext HTTP traffic not allowed" | The app build must include `android:usesCleartextTraffic="true"` (in place since sync v2). Alternatively serve HTTPS via a reverse proxy and use an `https://` URL in the app. |
+| Phone can't reach the server at all | Host firewall. On the current host (UFW): `sudo ufw allow from <lan-subnet> to any port 8080 proto tcp`. Note Docker-published ports often bypass UFW anyway — test `http://<host-ip>:8080/health` from the phone first. |
 
 ## What the server stores
 
