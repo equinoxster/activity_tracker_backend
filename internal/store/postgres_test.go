@@ -56,12 +56,20 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// resetDB clears all tables so each test starts clean.
+// resetDB clears all tables so each test starts clean: data truncated, tokens
+// gone, every user except the migration's placeholder admin removed, and the
+// placeholder reset to its pristine (empty-hash) state.
 func resetDB(t *testing.T) {
 	t.Helper()
-	_, err := testPool.Exec(context.Background(),
+	ctx := context.Background()
+	_, err := testPool.Exec(ctx,
 		`TRUNCATE moves, workouts, hiit_workouts, workout_templates, hiit_templates,
-		         regime_templates, active_regime, tombstones`)
+		         regime_templates, active_regime, tombstones, auth_tokens`)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx, `DELETE FROM users WHERE id <> 1`)
+	require.NoError(t, err)
+	_, err = testPool.Exec(ctx,
+		`UPDATE users SET username = 'admin', password_hash = '', role = 'admin', disabled = false WHERE id = 1`)
 	require.NoError(t, err)
 }
 
