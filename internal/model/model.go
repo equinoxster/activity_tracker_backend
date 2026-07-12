@@ -2,6 +2,8 @@
 // layers. JSON tags exactly match the wire contract the Android app speaks.
 package model
 
+import "encoding/json"
+
 type Move struct {
 	Name           string `json:"name"`
 	MovementHeight string `json:"movement_height"`
@@ -9,16 +11,19 @@ type Move struct {
 	WeightNote     string `json:"weight_note"`
 	IsEnabled      bool   `json:"is_enabled"`
 	Laterality     string `json:"laterality"`
+	TrackingMode   string `json:"tracking_mode"`
+	UpdatedAt      int64  `json:"updated_at"`
 }
 
 type WorkoutEntry struct {
-	MoveName    string  `json:"move_name"`
-	MoveIdx     int     `json:"move_idx"`
-	SetNo       int     `json:"set_no"`
-	Reps        int     `json:"reps"`
-	Weight      float64 `json:"weight"`
-	PerformedAt int64   `json:"performed_at"`
-	Side        string  `json:"side"`
+	MoveName        string  `json:"move_name"`
+	MoveIdx         int     `json:"move_idx"`
+	SetNo           int     `json:"set_no"`
+	Reps            int     `json:"reps"`
+	Weight          float64 `json:"weight"`
+	PerformedAt     int64   `json:"performed_at"`
+	Side            string  `json:"side"`
+	DurationSeconds int     `json:"duration_seconds"`
 }
 
 type Workout struct {
@@ -26,6 +31,7 @@ type Workout struct {
 	EndedAt         int64          `json:"ended_at"`
 	DurationSeconds int64          `json:"duration_seconds"`
 	Entries         []WorkoutEntry `json:"entries"`
+	UpdatedAt       int64          `json:"updated_at"`
 }
 
 type HiitPhase struct {
@@ -47,20 +53,23 @@ type HiitWorkout struct {
 	TotalRestSeconds     int         `json:"total_rest_seconds"`
 	TemplateName         string      `json:"template_name"`
 	Phases               []HiitPhase `json:"phases"`
+	UpdatedAt            int64       `json:"updated_at"`
 }
 
 type TemplateEntry struct {
-	MoveName string  `json:"move_name"`
-	MoveIdx  int     `json:"move_idx"`
-	SetNo    int     `json:"set_no"`
-	Reps     int     `json:"reps"`
-	Weight   float64 `json:"weight"`
+	MoveName        string  `json:"move_name"`
+	MoveIdx         int     `json:"move_idx"`
+	SetNo           int     `json:"set_no"`
+	Reps            int     `json:"reps"`
+	Weight          float64 `json:"weight"`
+	DurationSeconds int     `json:"duration_seconds"`
 }
 
 type WorkoutTemplate struct {
 	Name      string          `json:"name"`
 	CreatedAt int64           `json:"created_at"`
 	Entries   []TemplateEntry `json:"entries"`
+	UpdatedAt int64           `json:"updated_at"`
 }
 
 type HiitRound struct {
@@ -76,6 +85,45 @@ type HiitTemplate struct {
 	CooldownSeconds int         `json:"cooldown_seconds"`
 	CreatedAt       int64       `json:"created_at"`
 	Rounds          []HiitRound `json:"rounds"`
+	UpdatedAt       int64       `json:"updated_at"`
+}
+
+// Tombstone records a deletion so it propagates to every device. Entity/key
+// pairs follow the contract: name-keyed entities use lowercased+trimmed names,
+// workouts use the decimal started_at, the active regime uses "active".
+type Tombstone struct {
+	Entity    string `json:"entity"`
+	Key       string `json:"key"`
+	DeletedAt int64  `json:"deleted_at"`
+}
+
+// RegimeDocument is an opaque client-owned JSON document. The server stores it
+// verbatim and extracts only the LWW metadata, so the app can evolve regime
+// internals without a server release.
+type RegimeDocument struct {
+	Raw json.RawMessage
+}
+
+func (d *RegimeDocument) UnmarshalJSON(b []byte) error {
+	d.Raw = append(d.Raw[:0], b...)
+	return nil
+}
+
+func (d RegimeDocument) MarshalJSON() ([]byte, error) {
+	if len(d.Raw) == 0 {
+		return []byte("null"), nil
+	}
+	return d.Raw, nil
+}
+
+// Meta extracts the LWW key and timestamp from the document.
+func (d RegimeDocument) Meta() (name string, updatedAt int64) {
+	var m struct {
+		Name      string `json:"name"`
+		UpdatedAt int64  `json:"updated_at"`
+	}
+	_ = json.Unmarshal(d.Raw, &m)
+	return m.Name, m.UpdatedAt
 }
 
 type Dataset struct {
@@ -84,6 +132,9 @@ type Dataset struct {
 	HiitTemplates    []HiitTemplate    `json:"hiit_templates"`
 	Workouts         []Workout         `json:"workouts"`
 	HiitWorkouts     []HiitWorkout     `json:"hiit_workouts"`
+	RegimeTemplates  []RegimeDocument  `json:"regime_templates"`
+	ActiveRegime     *RegimeDocument   `json:"active_regime"`
+	Tombstones       []Tombstone       `json:"tombstones"`
 }
 
 // NewEmptyDataset returns a Dataset whose slices are non-nil so it serializes
@@ -95,5 +146,7 @@ func NewEmptyDataset() Dataset {
 		HiitTemplates:    []HiitTemplate{},
 		Workouts:         []Workout{},
 		HiitWorkouts:     []HiitWorkout{},
+		RegimeTemplates:  []RegimeDocument{},
+		Tombstones:       []Tombstone{},
 	}
 }
