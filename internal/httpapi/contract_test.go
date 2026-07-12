@@ -78,7 +78,8 @@ func TestContract_PushThenPull(t *testing.T) {
 	     "template_name":"Morning HIIT",
 	     "phases":[{"phase_index":1,"phase_type":"WARMUP","duration_seconds":30},
 	               {"phase_index":2,"phase_type":"WORK","round_index":1,"move_name":"Push Up","duration_seconds":30}]}],
-	  "body_weights":[{"date":"2026-07-10","grams":84600,"updated_at":1717000000000}]
+	  "body_weights":[{"date":"2026-07-10","grams":84600,"updated_at":1717000000000}],
+	  "run_workouts":[{"started_at":1717002000000,"ended_at":1717003800000,"activity_type":"running","route_tag":"lake loop","distance_m":5210.4,"duration_s":1712,"avg_pace_s_per_km":328.6,"max_speed_mps":4.9,"splits":[{"km":1,"seconds":331}],"points":[[60.1699,24.9384,1717002000000],[60.171,24.94,1717002060000]]}]
 	}`
 
 	// POST /api/sync
@@ -115,6 +116,13 @@ func TestContract_PushThenPull(t *testing.T) {
 	require.Equal(t, "2026-07-10", got.BodyWeights[0].Date)
 	require.Equal(t, int64(84600), got.BodyWeights[0].Grams)
 	require.Equal(t, int64(1717000000000), got.BodyWeights[0].UpdatedAt)
+	require.Len(t, got.RunWorkouts, 1)
+	require.Equal(t, "running", got.RunWorkouts[0].ActivityType)
+	require.Equal(t, "lake loop", got.RunWorkouts[0].RouteTag)
+	require.Equal(t, int64(1712), got.RunWorkouts[0].DurationS)
+	require.NotNil(t, got.RunWorkouts[0].AvgPaceSPerKm)
+	require.JSONEq(t, `[[60.1699,24.9384,1717002000000],[60.171,24.94,1717002060000]]`, string(got.RunWorkouts[0].Points))
+	require.JSONEq(t, `[{"km":1,"seconds":331}]`, string(got.RunWorkouts[0].Splits))
 	// /sync output must not carry a per-workout type field.
 	require.NotContains(t, string(body), `"type"`)
 }

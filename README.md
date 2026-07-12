@@ -55,9 +55,22 @@ when `TLS_CERT_FILE`/`TLS_KEY_FILE` are set and hosts the webapp build from
 `STATIC_DIR` with SPA fallback. First boot seeds an admin from
 `ADMIN_USERNAME`/`ADMIN_PASSWORD`.
 
-### Contract v3.1 (migration `0005_body_weights.sql`)
+### Contract v3.1 (migrations `0005_body_weights.sql`, `0006_run_workouts.sql`)
 
-Adds the `body_weights` array to the sync document — body-weight log entries,
+Adds two arrays to the sync document.
+
+**`run_workouts`** — finished GPS-tracked runs/walks, full route included:
+
+    "run_workouts": [{"started_at": ..., "ended_at": ..., "activity_type": "running",
+       "route_tag": "lake loop", "distance_m": 5210.4, "duration_s": 1712,
+       "avg_pace_s_per_km": 328.6, "max_speed_mps": 4.9,
+       "splits": [{"km": 1, "seconds": 331}], "points": [[lat, lon, t], ...],
+       "updated_at": ...}]
+
+- Key: decimal `started_at` (tombstone entity `run_workout`). Only finished
+  runs are pushed; `splits`/`points` are stored as opaque jsonb.
+
+**`body_weights`** — body-weight log entries,
 always stored in grams, one per calendar date:
 
     "body_weights": [{"date": "2026-07-12", "grams": 84600, "updated_at": 1770000000000}]
