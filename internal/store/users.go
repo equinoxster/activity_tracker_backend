@@ -146,12 +146,16 @@ func (s *PG) ResolveToken(ctx context.Context, tokenHash string) (*User, error) 
 	err := s.pool.QueryRow(ctx,
 		`SELECT u.id, u.username, u.role, u.disabled, u.created_at
 		 FROM auth_tokens t INNER JOIN users u ON u.id = t.user_id
-		 WHERE t.token_hash = $1 AND NOT u.disabled`,
+		 WHERE t.token_hash = $1 AND NOT u.disabled AND t.expires_at > now()`,
 		tokenHash,
 	).Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.CreatedAt)
 	switch {
 	case err == nil:
-		_, _ = s.pool.Exec(ctx, `UPDATE auth_tokens SET last_used_at = now() WHERE token_hash = $1`, tokenHash)
+		// Sliding expiry: every authenticated use renews the 90-day window,
+		// piggybacking on the last_used_at write that already happens here.
+		_, _ = s.pool.Exec(ctx,
+			`UPDATE auth_tokens SET last_used_at = now(), expires_at = now() + interval '90 days'
+			 WHERE token_hash = $1`, tokenHash)
 		return &u, nil
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
@@ -186,4 +190,39 @@ func (s *PG) EnsureBootstrapAdmin(ctx context.Context, username, passwordHash st
 		 WHERE id = 1 AND password_hash = ''`,
 		username, passwordHash)
 	return err
+}
+
+// LoginAttempt is one audit row for a login try (successful or not).
+type LoginAttempt struct {
+	ID       int64     `json:"id"`
+	At       time.Time `json:"at"`
+	IP       string    `json:"ip"`
+	Username string    `json:"username"`
+	Success  bool      `json:"success"`
+}
+
+func (s *PG) RecordLoginAttempt(ctx context.Context, ip, username string, success bool) error {
+	_, err := s.pool.Exec(ctx,
+		`INSERT INTO login_attempts (ip, username, success) VALUES ($1, $2, $3)`,
+		ip, username, success)
+	return err
+}
+
+func (s *PG) ListLoginAttempts(ctx context.Context, limit int) ([]LoginAttempt, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, at, ip, username, success FROM login_attempts ORDER BY at DESC, id DESC LIMIT $1`,
+		limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	attempts := []LoginAttempt{}
+	for rows.Next() {
+		var a LoginAttempt
+		if err := rows.Scan(&a.ID, &a.At, &a.IP, &a.Username, &a.Success); err != nil {
+			return nil, err
+		}
+		attempts = append(attempts, a)
+	}
+	return attempts, rows.Err()
 }
