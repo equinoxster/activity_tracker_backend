@@ -531,3 +531,90 @@ func TestContract_BodyGirths(t *testing.T) {
 	push(`{"body_girths":[{"date":"2026-07-12","kind":"waist","mm":935,"updated_at":3500}]}`)
 	require.Len(t, pull().BodyGirths, 2)
 }
+
+func TestContract_MoveUUIDs(t *testing.T) {
+	ctx := context.Background()
+	container, err := tcpostgres.Run(ctx, "postgres:16-alpine",
+		tcpostgres.WithDatabase("training"),
+		tcpostgres.WithUsername("test"),
+		tcpostgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
+	)
+	require.NoError(t, err)
+	defer func() { _ = container.Terminate(ctx) }()
+
+	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+	require.NoError(t, store.Migrate(dsn))
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	pg := store.New(pool)
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20, false))
+	defer srv.Close()
+	token := createAndLogin(t, pg, srv.URL, "contract5", "pw")
+
+	push := func(doc string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/sync", strings.NewReader(doc))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		resp.Body.Close()
+	}
+	pull := func() model.Dataset {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/sync", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var ds model.Dataset
+		require.NoError(t, json.Unmarshal(body, &ds))
+		return ds
+	}
+
+	// v3-style doc without uuid: server derives the deterministic uuid, and the
+	// SQL-vs-Go formulas must agree (pinned vector).
+	push(`{"moves":[{"name":"Barbell squat","movement_height":"LOWER","movement_group":"LEGS",
+	       "weight_note":"","is_enabled":true,"laterality":"BILATERAL","updated_at":1000}]}`)
+	ds := pull()
+	require.Len(t, ds.Moves, 1)
+	require.Equal(t, "9d59e1dc-1e4a-3090-8a56-42ef279b760d", ds.Moves[0].UUID)
+	require.Equal(t, model.MoveUUIDFromName("Barbell squat"), ds.Moves[0].UUID)
+
+	// Rename: same uuid, new name, newer stamp — one row, renamed.
+	push(`{"moves":[{"uuid":"9d59e1dc-1e4a-3090-8a56-42ef279b760d","name":"Back squat",
+	       "movement_height":"LOWER","movement_group":"LEGS","weight_note":"","is_enabled":true,
+	       "laterality":"BILATERAL","updated_at":2000}]}`)
+	ds = pull()
+	require.Len(t, ds.Moves, 1)
+	require.Equal(t, "Back squat", ds.Moves[0].Name)
+	require.Equal(t, "9d59e1dc-1e4a-3090-8a56-42ef279b760d", ds.Moves[0].UUID)
+
+	// Stale rename loses.
+	push(`{"moves":[{"uuid":"9d59e1dc-1e4a-3090-8a56-42ef279b760d","name":"Old name",
+	       "movement_height":"LOWER","movement_group":"LEGS","weight_note":"","is_enabled":true,
+	       "laterality":"BILATERAL","updated_at":1500}]}`)
+	require.Equal(t, "Back squat", pull().Moves[0].Name)
+
+	// New move with a random v4 uuid.
+	push(`{"moves":[{"uuid":"e3b0c442-98fc-4d14-9afb-f4c8996fb924","name":"Face pull",
+	       "movement_height":"UPPER","movement_group":"PULL","weight_note":"","is_enabled":true,
+	       "laterality":"BILATERAL","updated_at":1000}]}`)
+	require.Len(t, pull().Moves, 2)
+
+	// Tombstone by uuid deletes the renamed move.
+	push(`{"tombstones":[{"entity":"move","key":"9d59e1dc-1e4a-3090-8a56-42ef279b760d","deleted_at":3000}]}`)
+	ds = pull()
+	require.Len(t, ds.Moves, 1)
+	require.Equal(t, "Face pull", ds.Moves[0].Name)
+
+	// Legacy name-keyed tombstone still works.
+	push(`{"tombstones":[{"entity":"move","key":"face pull","deleted_at":4000}]}`)
+	require.Len(t, pull().Moves, 0)
+}

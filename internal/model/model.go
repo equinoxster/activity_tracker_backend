@@ -5,6 +5,7 @@ package model
 import "encoding/json"
 
 type Move struct {
+	UUID string `json:"uuid,omitempty"`
 	Name           string `json:"name"`
 	MovementHeight string `json:"movement_height"`
 	MovementGroup  string `json:"movement_group"`

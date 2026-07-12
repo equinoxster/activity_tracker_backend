@@ -116,6 +116,22 @@ or `evening`, `pulse` is optional (null when not entered):
 - Key: `"<date>|<kind>"`, tombstone entity `body_girth`. Same strict-LWW
   rules; returned ordered by date, waist before chest.
 
+### Contract v4 (migration `0013_move_uuids.sql`)
+
+Moves are identified by a **uuid**; `name` is a mutable attribute (renames are
+plain move upserts with the same uuid and a newer stamp). Existing moves were
+backfilled with a deterministic uuid — MD5-v3 over `"tc-move:" + trim+lower(name)`,
+identical in Kotlin (`UUID.nameUUIDFromBytes`), Go (`model.MoveUUIDFromName`) and
+the migration SQL — so all devices converge without coordination.
+
+    "moves": [{"uuid": "9d59e1dc-…", "name": "Back squat", ...}]
+
+- Docs without `uuid` (v3 clients) still import: the server derives it.
+- Move tombstone keys are uuids; legacy name keys remain honoured.
+- Workout/template/HIIT entries additionally carry `"move_uuid"` next to
+  `move_name`; payloads are opaque jsonb server-side, importers resolve
+  `move_uuid` first and fall back to `move_name` for old rows.
+
 ### Photos API (migration `0007_photos.sql`)
 
 Progression photos live OUTSIDE the sync document: JPEG files on the

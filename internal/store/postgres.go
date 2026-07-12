@@ -62,11 +62,12 @@ func (s *PG) UpsertMoves(ctx context.Context, userID int64, moves []model.Move) 
 }
 
 func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Move) error {
-	const sql = `
-		INSERT INTO moves (user_id, name, movement_height, movement_group, weight_note, is_enabled,
+	const sqlInsert = `
+		INSERT INTO moves (user_id, uuid, name, movement_height, movement_group, weight_note, is_enabled,
 		                   laterality, tracking_mode, client_updated_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
 		ON CONFLICT (user_id, name) DO UPDATE SET
+			uuid              = EXCLUDED.uuid,
 			movement_height   = EXCLUDED.movement_height,
 			movement_group    = EXCLUDED.movement_group,
 			weight_note       = EXCLUDED.weight_note,
@@ -88,13 +89,53 @@ func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Mov
 		if trackingMode == "" {
 			trackingMode = "WEIGHT"
 		}
-		if skip, err := tombstonedAfter(ctx, q, userID, "move", normalizeNameKey(m.Name), m.UpdatedAt); err != nil {
+		uuid := strings.ToLower(strings.TrimSpace(m.UUID))
+		if uuid == "" {
+			// v3 clients send no uuid; the derived value matches their own backfill.
+			uuid = model.MoveUUIDFromName(m.Name)
+		}
+		// Rename-aware path: a move upsert is keyed by uuid, name is mutable.
+		tag, err := q.Exec(ctx, `
+			UPDATE moves SET
+				name              = $3,
+				movement_height   = $4,
+				movement_group    = $5,
+				weight_note       = $6,
+				is_enabled        = $7,
+				laterality        = $8,
+				tracking_mode     = $9,
+				client_updated_at = $10,
+				updated_at        = now()
+			WHERE user_id = $1 AND uuid = $2 AND client_updated_at < $10`,
+			userID, uuid, m.Name, m.MovementHeight, m.MovementGroup, m.WeightNote,
+			m.IsEnabled, laterality, trackingMode, m.UpdatedAt)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				// Rename collides with another move's name: the rename loses,
+				// the sync must not fail.
+				continue
+			}
 			return err
-		} else if skip {
+		}
+		if tag.RowsAffected() > 0 {
 			continue
 		}
-		if _, err := q.Exec(ctx, sql, userID, m.Name, m.MovementHeight, m.MovementGroup, m.WeightNote,
-			m.IsEnabled, laterality, trackingMode, m.UpdatedAt); err != nil {
+		var exists bool
+		if err := q.QueryRow(ctx,
+			`SELECT EXISTS (SELECT 1 FROM moves WHERE user_id = $1 AND uuid = $2)`,
+			userID, uuid).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			continue // LWW: stored copy is newer
+		}
+		if _, err := q.Exec(ctx, sqlInsert, userID, uuid, m.Name, m.MovementHeight, m.MovementGroup,
+			m.WeightNote, m.IsEnabled, laterality, trackingMode, m.UpdatedAt); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				continue
+			}
 			return err
 		}
 	}
@@ -245,7 +286,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 	ds := model.NewEmptyDataset()
 
 	rows, err := s.pool.Query(ctx,
-		`SELECT name, movement_height, movement_group, weight_note, is_enabled, laterality,
+		`SELECT uuid::text, name, movement_height, movement_group, weight_note, is_enabled, laterality,
 		        tracking_mode, client_updated_at
 		 FROM moves WHERE user_id = $1 ORDER BY name`, userID)
 	if err != nil {
@@ -254,7 +295,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 	defer rows.Close()
 	for rows.Next() {
 		var m model.Move
-		if err := rows.Scan(&m.Name, &m.MovementHeight, &m.MovementGroup, &m.WeightNote, &m.IsEnabled,
+		if err := rows.Scan(&m.UUID, &m.Name, &m.MovementHeight, &m.MovementGroup, &m.WeightNote, &m.IsEnabled,
 			&m.Laterality, &m.TrackingMode, &m.UpdatedAt); err != nil {
 			return ds, err
 		}
@@ -700,7 +741,12 @@ func applyTombstone(ctx context.Context, q querier, userID int64, t model.Tombst
 	args := []any{userID, t.Key, t.DeletedAt}
 	switch t.Entity {
 	case "move":
-		sql = `DELETE FROM moves WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
+		// v4 keys are uuids; tombstones recorded before the migration carry names.
+		if looksLikeUUID(t.Key) {
+			sql = `DELETE FROM moves WHERE user_id = $1 AND uuid = $2::uuid AND client_updated_at < $3`
+		} else {
+			sql = `DELETE FROM moves WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
+		}
 	case "workout_template":
 		sql = `DELETE FROM workout_templates WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
 	case "hiit_template":
@@ -800,4 +846,24 @@ func upsertActiveRegime(ctx context.Context, q querier, userID int64, doc *model
 		WHERE active_regime.client_updated_at < EXCLUDED.client_updated_at`
 	_, err := q.Exec(ctx, sql, userID, []byte(doc.Raw), updatedAt)
 	return err
+}
+
+// looksLikeUUID distinguishes v4 move-tombstone keys (uuids) from legacy name keys.
+func looksLikeUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
 }
