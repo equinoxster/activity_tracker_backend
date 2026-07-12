@@ -69,6 +69,9 @@ Adds two arrays to the sync document.
 
 - Key: decimal `started_at` (tombstone entity `run_workout`). Only finished
   runs are pushed; `splits`/`points` are stored as opaque jsonb.
+- `activity_type` is `running`, `walking`, or `treadmill`. Treadmill sessions
+  carry empty `points`/`splits` and may have `distance_m = 0` (no distance
+  entered) — clients treat 0 as "no distance".
 
 **`body_weights`** — body-weight log entries,
 always stored in grams, one per calendar date:
