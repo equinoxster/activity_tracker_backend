@@ -101,6 +101,50 @@ func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Mov
 	return nil
 }
 
+func upsertRunWorkouts(ctx context.Context, q querier, userID int64, runs []model.RunWorkout) error {
+	const sql = `
+		INSERT INTO run_workouts (user_id, started_at, ended_at, activity_type, route_tag, distance_m,
+		                          duration_s, avg_pace_s_per_km, max_speed_mps, splits, points,
+		                          client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
+		ON CONFLICT (user_id, started_at) DO UPDATE SET
+			ended_at          = EXCLUDED.ended_at,
+			activity_type     = EXCLUDED.activity_type,
+			route_tag         = EXCLUDED.route_tag,
+			distance_m        = EXCLUDED.distance_m,
+			duration_s        = EXCLUDED.duration_s,
+			avg_pace_s_per_km = EXCLUDED.avg_pace_s_per_km,
+			max_speed_mps     = EXCLUDED.max_speed_mps,
+			splits            = EXCLUDED.splits,
+			points            = EXCLUDED.points,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE run_workouts.client_updated_at < EXCLUDED.client_updated_at`
+	for _, r := range runs {
+		if r.StartedAt == 0 {
+			continue
+		}
+		if skip, err := tombstonedAfter(ctx, q, userID, "run_workout", strconv.FormatInt(r.StartedAt, 10), r.UpdatedAt); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
+		splits := []byte(r.Splits)
+		if len(splits) == 0 {
+			splits = []byte("[]")
+		}
+		points := []byte(r.Points)
+		if len(points) == 0 {
+			points = []byte("[]")
+		}
+		if _, err := q.Exec(ctx, sql, userID, r.StartedAt, r.EndedAt, r.ActivityType, r.RouteTag, r.DistanceM,
+			r.DurationS, r.AvgPaceSPerKm, r.MaxSpeedMps, splits, points, r.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func upsertBodyWeights(ctx context.Context, q querier, userID int64, weights []model.BodyWeight) error {
 	const sql = `
 		INSERT INTO body_weights (user_id, date, grams, client_updated_at, updated_at)
@@ -238,6 +282,29 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 		ds.HiitTemplates = append(ds.HiitTemplates, t)
 	}
 	if err := htRows.Err(); err != nil {
+		return ds, err
+	}
+
+	runRows, err := s.pool.Query(ctx,
+		`SELECT started_at, ended_at, activity_type, route_tag, distance_m, duration_s,
+		        avg_pace_s_per_km, max_speed_mps, splits, points, client_updated_at
+		 FROM run_workouts WHERE user_id = $1 ORDER BY started_at`, userID)
+	if err != nil {
+		return ds, err
+	}
+	defer runRows.Close()
+	for runRows.Next() {
+		var r model.RunWorkout
+		var splits, points []byte
+		if err := runRows.Scan(&r.StartedAt, &r.EndedAt, &r.ActivityType, &r.RouteTag, &r.DistanceM,
+			&r.DurationS, &r.AvgPaceSPerKm, &r.MaxSpeedMps, &splits, &points, &r.UpdatedAt); err != nil {
+			return ds, err
+		}
+		r.Splits = json.RawMessage(splits)
+		r.Points = json.RawMessage(points)
+		ds.RunWorkouts = append(ds.RunWorkouts, r)
+	}
+	if err := runRows.Err(); err != nil {
 		return ds, err
 	}
 
@@ -468,6 +535,9 @@ func (s *PG) UpsertDataset(ctx context.Context, userID int64, ds model.Dataset) 
 				return err
 			}
 		}
+		if err := upsertRunWorkouts(ctx, q, userID, ds.RunWorkouts); err != nil {
+			return err
+		}
 		if err := upsertBodyWeights(ctx, q, userID, ds.BodyWeights); err != nil {
 			return err
 		}
@@ -510,6 +580,13 @@ func applyTombstone(ctx context.Context, q querier, userID int64, t model.Tombst
 		sql = `DELETE FROM regime_templates WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
 	case "body_weight":
 		sql = `DELETE FROM body_weights WHERE user_id = $1 AND date = $2 AND client_updated_at < $3`
+	case "run_workout":
+		started, err := strconv.ParseInt(t.Key, 10, 64)
+		if err != nil {
+			return nil
+		}
+		sql, args = `DELETE FROM run_workouts WHERE user_id = $1 AND started_at = $2 AND client_updated_at < $3`,
+			[]any{userID, started, t.DeletedAt}
 	case "workout":
 		started, err := strconv.ParseInt(t.Key, 10, 64)
 		if err != nil {

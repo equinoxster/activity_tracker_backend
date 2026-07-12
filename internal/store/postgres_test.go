@@ -64,7 +64,7 @@ func resetDB(t *testing.T) {
 	ctx := context.Background()
 	_, err := testPool.Exec(ctx,
 		`TRUNCATE moves, workouts, hiit_workouts, workout_templates, hiit_templates,
-		         regime_templates, active_regime, body_weights, tombstones, auth_tokens`)
+		         regime_templates, active_regime, run_workouts, body_weights, tombstones, auth_tokens`)
 	require.NoError(t, err)
 	_, err = testPool.Exec(ctx, `DELETE FROM users WHERE id <> 1`)
 	require.NoError(t, err)
@@ -527,4 +527,71 @@ func TestUpsertBodyWeights_LWWAndTombstones(t *testing.T) {
 	ds, err = st.LoadDataset(ctx, u.ID)
 	require.NoError(t, err)
 	require.Len(t, ds.BodyWeights, 1)
+}
+
+func TestUpsertRunWorkouts_LWWAndTombstones(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	st := New(testPool)
+
+	run := model.RunWorkout{StartedAt: 1720000000000, EndedAt: 1720001800000, ActivityType: "running",
+		RouteTag: "lake loop", DistanceM: 5210.4, DurationS: 1712, MaxSpeedMps: 4.9,
+		Splits: json.RawMessage(`[{"km":1,"seconds":331}]`), Points: json.RawMessage(`[[60.1699,24.9384,1720000000000]]`), UpdatedAt: 10}
+
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{RunWorkouts: []model.RunWorkout{run}}))
+
+	// Older write is ignored.
+	older := run
+	older.DistanceM = 1
+	older.UpdatedAt = 5
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{RunWorkouts: []model.RunWorkout{older}}))
+	ds, err := st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, ds.RunWorkouts, 1)
+	require.Equal(t, 5210.4, ds.RunWorkouts[0].DistanceM)
+	require.Equal(t, "lake loop", ds.RunWorkouts[0].RouteTag)
+
+	// Strictly newer write wins.
+	newer := run
+	newer.DistanceM = 5300
+	newer.UpdatedAt = 20
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{RunWorkouts: []model.RunWorkout{newer}}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, float64(5300), ds.RunWorkouts[0].DistanceM)
+
+	// Newer tombstone deletes; older item cannot resurrect.
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{
+		Tombstones: []model.Tombstone{{Entity: "run_workout", Key: "1720000000000", DeletedAt: 30}},
+	}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, ds.RunWorkouts)
+	stale := run
+	stale.UpdatedAt = 25
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{RunWorkouts: []model.RunWorkout{stale}}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, ds.RunWorkouts)
+
+	// Zero started_at skipped.
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{
+		RunWorkouts: []model.RunWorkout{{StartedAt: 0, ActivityType: "running", UpdatedAt: 40}},
+	}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, ds.RunWorkouts)
+
+	// Per-user isolation.
+	u, err := st.CreateUser(ctx, "run-user2", "hash", "user")
+	require.NoError(t, err)
+	other := run
+	other.StartedAt = 1720009000000
+	require.NoError(t, st.UpsertDataset(ctx, u.ID, model.Dataset{RunWorkouts: []model.RunWorkout{other}}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, ds.RunWorkouts)
+	ds, err = st.LoadDataset(ctx, u.ID)
+	require.NoError(t, err)
+	require.Len(t, ds.RunWorkouts, 1)
 }

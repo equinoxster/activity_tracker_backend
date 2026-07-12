@@ -126,6 +126,21 @@ func (d RegimeDocument) Meta() (name string, updatedAt int64) {
 	return m.Name, m.UpdatedAt
 }
 
+// RunWorkout is one finished GPS-tracked run/walk, route included (jsonb passthrough).
+type RunWorkout struct {
+	StartedAt     int64           `json:"started_at"`
+	EndedAt       int64           `json:"ended_at"`
+	ActivityType  string          `json:"activity_type"`
+	RouteTag      string          `json:"route_tag"`
+	DistanceM     float64         `json:"distance_m"`
+	DurationS     int64           `json:"duration_s"`
+	AvgPaceSPerKm *float64        `json:"avg_pace_s_per_km"`
+	MaxSpeedMps   float64         `json:"max_speed_mps"`
+	Splits        json.RawMessage `json:"splits"`
+	Points        json.RawMessage `json:"points"`
+	UpdatedAt     int64           `json:"updated_at"`
+}
+
 // BodyWeight is one body-weight log entry: grams, keyed by ISO date (one per day).
 type BodyWeight struct {
 	Date      string `json:"date"`
@@ -139,6 +154,7 @@ type Dataset struct {
 	HiitTemplates    []HiitTemplate    `json:"hiit_templates"`
 	Workouts         []Workout         `json:"workouts"`
 	HiitWorkouts     []HiitWorkout     `json:"hiit_workouts"`
+	RunWorkouts      []RunWorkout      `json:"run_workouts"`
 	BodyWeights      []BodyWeight      `json:"body_weights"`
 	RegimeTemplates  []RegimeDocument  `json:"regime_templates"`
 	ActiveRegime     *RegimeDocument   `json:"active_regime"`
@@ -154,6 +170,7 @@ func NewEmptyDataset() Dataset {
 		HiitTemplates:    []HiitTemplate{},
 		Workouts:         []Workout{},
 		HiitWorkouts:     []HiitWorkout{},
+		RunWorkouts:      []RunWorkout{},
 		BodyWeights:      []BodyWeight{},
 		RegimeTemplates:  []RegimeDocument{},
 		Tombstones:       []Tombstone{},
