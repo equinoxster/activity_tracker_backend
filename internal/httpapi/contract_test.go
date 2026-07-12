@@ -16,9 +16,27 @@ import (
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"training-calculator-backup/internal/auth"
 	"training-calculator-backup/internal/model"
 	"training-calculator-backup/internal/store"
 )
+
+// createAndLogin provisions a real user in the store and logs in over HTTP.
+func createAndLogin(t *testing.T, pg *store.PG, srvURL, username, password string) string {
+	t.Helper()
+	hash, err := auth.HashPassword(password)
+	require.NoError(t, err)
+	_, err = pg.CreateUser(context.Background(), username, hash, "user")
+	require.NoError(t, err)
+	resp, err := http.Post(srvURL+"/api/auth/login", "application/json",
+		strings.NewReader(`{"username":"`+username+`","password":"`+password+`"}`))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var body map[string]string
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	return body["token"]
+}
 
 func TestContract_PushThenPull(t *testing.T) {
 	ctx := context.Background()
@@ -41,8 +59,10 @@ func TestContract_PushThenPull(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 
-	srv := httptest.NewServer(NewRouter("secret", store.New(pool), 16<<20))
+	pg := store.New(pool)
+	srv := httptest.NewServer(NewRouter(pg, pg, "", 16<<20))
 	defer srv.Close()
+	token := createAndLogin(t, pg, srv.URL, "contract1", "pw")
 
 	// The literal full-dataset document the app's pushAllDataToServer emits.
 	const push = `{
@@ -60,17 +80,17 @@ func TestContract_PushThenPull(t *testing.T) {
 	               {"phase_index":2,"phase_type":"WORK","round_index":1,"move_name":"Push Up","duration_seconds":30}]}]
 	}`
 
-	// POST /sync
-	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/sync", strings.NewReader(push))
-	req.Header.Set("X-Api-Key", "secret")
+	// POST /api/sync
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/sync", strings.NewReader(push))
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	resp.Body.Close()
 
-	// GET /sync
-	req, _ = http.NewRequest(http.MethodGet, srv.URL+"/sync", nil)
-	req.Header.Set("X-Api-Key", "secret")
+	// GET /api/sync
+	req, _ = http.NewRequest(http.MethodGet, srv.URL+"/api/sync", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err = http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -115,22 +135,25 @@ func TestContract_V2LWWAndTombstones(t *testing.T) {
 	require.NoError(t, err)
 	defer pool.Close()
 
-	srv := httptest.NewServer(NewRouter("secret", store.New(pool), 16<<20))
+	pg := store.New(pool)
+	srv := httptest.NewServer(NewRouter(pg, pg, "", 16<<20))
 	defer srv.Close()
+	token := createAndLogin(t, pg, srv.URL, "contract2", "pw")
+	otherToken := createAndLogin(t, pg, srv.URL, "bystander", "pw")
 
 	post := func(path, body string) *http.Response {
 		req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
 		require.NoError(t, err)
-		req.Header.Set("X-Api-Key", "secret")
+		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
 		return resp
 	}
 	pull := func() model.Dataset {
-		req, err := http.NewRequest(http.MethodGet, srv.URL+"/sync", nil)
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/sync", nil)
 		require.NoError(t, err)
-		req.Header.Set("X-Api-Key", "secret")
+		req.Header.Set("Authorization", "Bearer "+token)
 		resp, err := http.DefaultClient.Do(req)
 		require.NoError(t, err)
 		defer resp.Body.Close()
@@ -141,7 +164,7 @@ func TestContract_V2LWWAndTombstones(t *testing.T) {
 	}
 
 	// Device A pushes v2 data including a regime.
-	respA := post("/sync", `{
+	respA := post("/api/sync", `{
 	  "moves":[{"name":"Squat","movement_height":"LOWER","movement_group":"LEGS","weight_note":"",
 	            "is_enabled":true,"laterality":"BILATERAL","tracking_mode":"WEIGHT","updated_at":100}],
 	  "workouts":[{"started_at":1000,"ended_at":2000,"duration_seconds":1,"updated_at":100,
@@ -155,7 +178,7 @@ func TestContract_V2LWWAndTombstones(t *testing.T) {
 	respA.Body.Close()
 
 	// Device B edits the workout (newer) and deletes the move (tombstone newer than move).
-	respB := post("/sync", `{
+	respB := post("/api/sync", `{
 	  "workouts":[{"started_at":1000,"ended_at":2000,"duration_seconds":1,"updated_at":200,
 	               "entries":[{"move_name":"Squat","move_idx":1,"set_no":1,"reps":8,"weight":100.0,
 	                           "performed_at":1500,"side":"BOTH","duration_seconds":0}]}],
@@ -175,7 +198,7 @@ func TestContract_V2LWWAndTombstones(t *testing.T) {
 	require.Len(t, ds.Tombstones, 1)
 
 	// A stale push (device A, older timestamps) changes nothing.
-	respC := post("/sync", `{
+	respC := post("/api/sync", `{
 	  "moves":[{"name":"Squat","movement_height":"LOWER","movement_group":"LEGS","weight_note":"",
 	            "is_enabled":true,"laterality":"BILATERAL","tracking_mode":"WEIGHT","updated_at":100}],
 	  "workouts":[{"started_at":1000,"ended_at":2000,"duration_seconds":1,"updated_at":100,
@@ -190,7 +213,7 @@ func TestContract_V2LWWAndTombstones(t *testing.T) {
 	require.Equal(t, 8, ds.Workouts[0].Entries[0].Reps)
 
 	// Single-workout endpoint carries updated_at through the same LWW gate.
-	respD := post("/workouts", `{"type":"standard","started_at":1000,"ended_at":2000,
+	respD := post("/api/workouts", `{"type":"standard","started_at":1000,"ended_at":2000,
 	  "duration_seconds":1,"updated_at":300,
 	  "entries":[{"move_name":"Squat","move_idx":1,"set_no":1,"reps":9,"weight":100.0,
 	              "performed_at":1500,"side":"BOTH","duration_seconds":0}]}`)
@@ -198,4 +221,19 @@ func TestContract_V2LWWAndTombstones(t *testing.T) {
 	respD.Body.Close()
 	ds = pull()
 	require.Equal(t, 9, ds.Workouts[0].Entries[0].Reps)
+
+	// A different user sees none of it (per-user isolation end to end).
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/sync", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+otherToken)
+	otherResp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer otherResp.Body.Close()
+	require.Equal(t, http.StatusOK, otherResp.StatusCode)
+	var otherDs model.Dataset
+	require.NoError(t, json.NewDecoder(otherResp.Body).Decode(&otherDs))
+	require.Empty(t, otherDs.Moves)
+	require.Empty(t, otherDs.Workouts)
+	require.Empty(t, otherDs.Tombstones)
+	require.Nil(t, otherDs.ActiveRegime)
 }

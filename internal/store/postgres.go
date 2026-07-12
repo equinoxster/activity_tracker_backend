@@ -15,9 +15,6 @@ import (
 	"training-calculator-backup/internal/model"
 )
 
-// normalizeNameKey produces the tombstone key for name-keyed entities.
-func normalizeNameKey(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
-
 // PG is the PostgreSQL-backed Store.
 type PG struct {
 	pool *pgxpool.Pool
@@ -46,16 +43,30 @@ func (s *PG) inTx(ctx context.Context, fn func(q querier) error) error {
 	return tx.Commit(ctx)
 }
 
-func (s *PG) UpsertMoves(ctx context.Context, moves []model.Move) error {
-	return s.inTx(ctx, func(q querier) error { return upsertMoves(ctx, q, moves) })
+// normalizeNameKey produces the tombstone key for name-keyed entities.
+func normalizeNameKey(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+
+// tombstonedAfter reports whether a tombstone strictly newer than updatedAt
+// exists — such items stay deleted (deletes propagate, newer edits resurrect).
+func tombstonedAfter(ctx context.Context, q querier, userID int64, entity, key string, updatedAt int64) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM tombstones
+		  WHERE user_id = $1 AND entity = $2 AND key = $3 AND deleted_at > $4)`,
+		userID, entity, key, updatedAt).Scan(&exists)
+	return exists, err
 }
 
-func upsertMoves(ctx context.Context, q querier, moves []model.Move) error {
+func (s *PG) UpsertMoves(ctx context.Context, userID int64, moves []model.Move) error {
+	return s.inTx(ctx, func(q querier) error { return upsertMoves(ctx, q, userID, moves) })
+}
+
+func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Move) error {
 	const sql = `
-		INSERT INTO moves (name, movement_height, movement_group, weight_note, is_enabled,
+		INSERT INTO moves (user_id, name, movement_height, movement_group, weight_note, is_enabled,
 		                   laterality, tracking_mode, client_updated_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
-		ON CONFLICT (name) DO UPDATE SET
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+		ON CONFLICT (user_id, name) DO UPDATE SET
 			movement_height   = EXCLUDED.movement_height,
 			movement_group    = EXCLUDED.movement_group,
 			weight_note       = EXCLUDED.weight_note,
@@ -77,12 +88,12 @@ func upsertMoves(ctx context.Context, q querier, moves []model.Move) error {
 		if trackingMode == "" {
 			trackingMode = "WEIGHT"
 		}
-		if skip, err := tombstonedAfter(ctx, q, "move", normalizeNameKey(m.Name), m.UpdatedAt); err != nil {
+		if skip, err := tombstonedAfter(ctx, q, userID, "move", normalizeNameKey(m.Name), m.UpdatedAt); err != nil {
 			return err
 		} else if skip {
 			continue
 		}
-		if _, err := q.Exec(ctx, sql, m.Name, m.MovementHeight, m.MovementGroup, m.WeightNote,
+		if _, err := q.Exec(ctx, sql, userID, m.Name, m.MovementHeight, m.MovementGroup, m.WeightNote,
 			m.IsEnabled, laterality, trackingMode, m.UpdatedAt); err != nil {
 			return err
 		}
@@ -90,24 +101,14 @@ func upsertMoves(ctx context.Context, q querier, moves []model.Move) error {
 	return nil
 }
 
-// tombstonedAfter reports whether a tombstone strictly newer than updatedAt
-// exists — such items stay deleted (deletes propagate, newer edits resurrect).
-func tombstonedAfter(ctx context.Context, q querier, entity, key string, updatedAt int64) (bool, error) {
-	var exists bool
-	err := q.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM tombstones WHERE entity = $1 AND key = $2 AND deleted_at > $3)`,
-		entity, key, updatedAt).Scan(&exists)
-	return exists, err
-}
-
-// LoadDataset returns all stored data. Slices are always non-nil.
-func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
+// LoadDataset returns all data owned by userID. Slices are always non-nil.
+func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, error) {
 	ds := model.NewEmptyDataset()
 
 	rows, err := s.pool.Query(ctx,
 		`SELECT name, movement_height, movement_group, weight_note, is_enabled, laterality,
 		        tracking_mode, client_updated_at
-		 FROM moves ORDER BY name`)
+		 FROM moves WHERE user_id = $1 ORDER BY name`, userID)
 	if err != nil {
 		return ds, err
 	}
@@ -125,7 +126,8 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	}
 
 	wRows, err := s.pool.Query(ctx,
-		`SELECT started_at, ended_at, duration_seconds, entries, client_updated_at FROM workouts ORDER BY started_at`)
+		`SELECT started_at, ended_at, duration_seconds, entries, client_updated_at
+		 FROM workouts WHERE user_id = $1 ORDER BY started_at`, userID)
 	if err != nil {
 		return ds, err
 	}
@@ -149,7 +151,7 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 		`SELECT started_at, ended_at, duration_seconds, warmup_seconds, cooldown_seconds,
 		        round_count, total_activity_seconds, total_rest_seconds, template_name, phases,
 		        client_updated_at
-		 FROM hiit_workouts ORDER BY started_at`)
+		 FROM hiit_workouts WHERE user_id = $1 ORDER BY started_at`, userID)
 	if err != nil {
 		return ds, err
 	}
@@ -171,7 +173,8 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	}
 
 	tRows, err := s.pool.Query(ctx,
-		`SELECT name, created_at, entries, client_updated_at FROM workout_templates ORDER BY name`)
+		`SELECT name, created_at, entries, client_updated_at
+		 FROM workout_templates WHERE user_id = $1 ORDER BY name`, userID)
 	if err != nil {
 		return ds, err
 	}
@@ -192,7 +195,8 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	}
 
 	htRows, err := s.pool.Query(ctx,
-		`SELECT name, warmup_seconds, cooldown_seconds, created_at, rounds, client_updated_at FROM hiit_templates ORDER BY name`)
+		`SELECT name, warmup_seconds, cooldown_seconds, created_at, rounds, client_updated_at
+		 FROM hiit_templates WHERE user_id = $1 ORDER BY name`, userID)
 	if err != nil {
 		return ds, err
 	}
@@ -212,7 +216,8 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 		return ds, err
 	}
 
-	rtRows, err := s.pool.Query(ctx, `SELECT payload FROM regime_templates ORDER BY name`)
+	rtRows, err := s.pool.Query(ctx,
+		`SELECT payload FROM regime_templates WHERE user_id = $1 ORDER BY name`, userID)
 	if err != nil {
 		return ds, err
 	}
@@ -229,7 +234,7 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	}
 
 	var activePayload []byte
-	err = s.pool.QueryRow(ctx, `SELECT payload FROM active_regime WHERE id = 1`).Scan(&activePayload)
+	err = s.pool.QueryRow(ctx, `SELECT payload FROM active_regime WHERE user_id = $1`, userID).Scan(&activePayload)
 	switch {
 	case err == nil:
 		ds.ActiveRegime = &model.RegimeDocument{Raw: activePayload}
@@ -239,7 +244,8 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 		return ds, err
 	}
 
-	tsRows, err := s.pool.Query(ctx, `SELECT entity, key, deleted_at FROM tombstones ORDER BY entity, key`)
+	tsRows, err := s.pool.Query(ctx,
+		`SELECT entity, key, deleted_at FROM tombstones WHERE user_id = $1 ORDER BY entity, key`, userID)
 	if err != nil {
 		return ds, err
 	}
@@ -260,55 +266,55 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 // jsonBytes marshals v to JSON for a jsonb column.
 func jsonBytes(v any) ([]byte, error) { return json.Marshal(v) }
 
-func (s *PG) UpsertWorkout(ctx context.Context, w model.Workout) error {
-	return s.inTx(ctx, func(q querier) error { return upsertWorkout(ctx, q, w) })
+func (s *PG) UpsertWorkout(ctx context.Context, userID int64, w model.Workout) error {
+	return s.inTx(ctx, func(q querier) error { return upsertWorkout(ctx, q, userID, w) })
 }
 
-func upsertWorkout(ctx context.Context, q querier, w model.Workout) error {
+func upsertWorkout(ctx context.Context, q querier, userID int64, w model.Workout) error {
 	entries, err := jsonBytes(w.Entries)
 	if err != nil {
 		return err
 	}
-	if skip, err := tombstonedAfter(ctx, q, "workout", strconv.FormatInt(w.StartedAt, 10), w.UpdatedAt); err != nil {
+	if skip, err := tombstonedAfter(ctx, q, userID, "workout", strconv.FormatInt(w.StartedAt, 10), w.UpdatedAt); err != nil {
 		return err
 	} else if skip {
 		return nil
 	}
 	const sql = `
-		INSERT INTO workouts (started_at, ended_at, duration_seconds, entries, client_updated_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, now())
-		ON CONFLICT (started_at) DO UPDATE SET
+		INSERT INTO workouts (user_id, started_at, ended_at, duration_seconds, entries, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, now())
+		ON CONFLICT (user_id, started_at) DO UPDATE SET
 			ended_at          = EXCLUDED.ended_at,
 			duration_seconds  = EXCLUDED.duration_seconds,
 			entries           = EXCLUDED.entries,
 			client_updated_at = EXCLUDED.client_updated_at,
 			updated_at        = now()
 		WHERE workouts.client_updated_at < EXCLUDED.client_updated_at`
-	_, err = q.Exec(ctx, sql, w.StartedAt, w.EndedAt, w.DurationSeconds, entries, w.UpdatedAt)
+	_, err = q.Exec(ctx, sql, userID, w.StartedAt, w.EndedAt, w.DurationSeconds, entries, w.UpdatedAt)
 	return err
 }
 
-func (s *PG) UpsertHiitWorkout(ctx context.Context, w model.HiitWorkout) error {
-	return s.inTx(ctx, func(q querier) error { return upsertHiitWorkout(ctx, q, w) })
+func (s *PG) UpsertHiitWorkout(ctx context.Context, userID int64, w model.HiitWorkout) error {
+	return s.inTx(ctx, func(q querier) error { return upsertHiitWorkout(ctx, q, userID, w) })
 }
 
-func upsertHiitWorkout(ctx context.Context, q querier, w model.HiitWorkout) error {
+func upsertHiitWorkout(ctx context.Context, q querier, userID int64, w model.HiitWorkout) error {
 	phases, err := jsonBytes(w.Phases)
 	if err != nil {
 		return err
 	}
-	if skip, err := tombstonedAfter(ctx, q, "hiit_workout", strconv.FormatInt(w.StartedAt, 10), w.UpdatedAt); err != nil {
+	if skip, err := tombstonedAfter(ctx, q, userID, "hiit_workout", strconv.FormatInt(w.StartedAt, 10), w.UpdatedAt); err != nil {
 		return err
 	} else if skip {
 		return nil
 	}
 	const sql = `
 		INSERT INTO hiit_workouts (
-			started_at, ended_at, duration_seconds, warmup_seconds, cooldown_seconds,
+			user_id, started_at, ended_at, duration_seconds, warmup_seconds, cooldown_seconds,
 			round_count, total_activity_seconds, total_rest_seconds, template_name, phases,
 			client_updated_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now())
-		ON CONFLICT (started_at) DO UPDATE SET
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, now())
+		ON CONFLICT (user_id, started_at) DO UPDATE SET
 			ended_at               = EXCLUDED.ended_at,
 			duration_seconds       = EXCLUDED.duration_seconds,
 			warmup_seconds         = EXCLUDED.warmup_seconds,
@@ -322,16 +328,16 @@ func upsertHiitWorkout(ctx context.Context, q querier, w model.HiitWorkout) erro
 			updated_at             = now()
 		WHERE hiit_workouts.client_updated_at < EXCLUDED.client_updated_at`
 	_, err = q.Exec(ctx, sql,
-		w.StartedAt, w.EndedAt, w.DurationSeconds, w.WarmupSeconds, w.CooldownSeconds,
+		userID, w.StartedAt, w.EndedAt, w.DurationSeconds, w.WarmupSeconds, w.CooldownSeconds,
 		w.RoundCount, w.TotalActivitySeconds, w.TotalRestSeconds, w.TemplateName, phases, w.UpdatedAt)
 	return err
 }
 
-func (s *PG) upsertWorkoutTemplates(ctx context.Context, q querier, ts []model.WorkoutTemplate) error {
+func (s *PG) upsertWorkoutTemplates(ctx context.Context, q querier, userID int64, ts []model.WorkoutTemplate) error {
 	const sql = `
-		INSERT INTO workout_templates (name, created_at, entries, client_updated_at, updated_at)
-		VALUES ($1, $2, $3, $4, now())
-		ON CONFLICT (name) DO UPDATE SET
+		INSERT INTO workout_templates (user_id, name, created_at, entries, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, now())
+		ON CONFLICT (user_id, name) DO UPDATE SET
 			created_at        = EXCLUDED.created_at,
 			entries           = EXCLUDED.entries,
 			client_updated_at = EXCLUDED.client_updated_at,
@@ -341,7 +347,7 @@ func (s *PG) upsertWorkoutTemplates(ctx context.Context, q querier, ts []model.W
 		if strings.TrimSpace(t.Name) == "" {
 			continue
 		}
-		if skip, err := tombstonedAfter(ctx, q, "workout_template", normalizeNameKey(t.Name), t.UpdatedAt); err != nil {
+		if skip, err := tombstonedAfter(ctx, q, userID, "workout_template", normalizeNameKey(t.Name), t.UpdatedAt); err != nil {
 			return err
 		} else if skip {
 			continue
@@ -350,18 +356,18 @@ func (s *PG) upsertWorkoutTemplates(ctx context.Context, q querier, ts []model.W
 		if err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, sql, t.Name, t.CreatedAt, entries, t.UpdatedAt); err != nil {
+		if _, err := q.Exec(ctx, sql, userID, t.Name, t.CreatedAt, entries, t.UpdatedAt); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *PG) upsertHiitTemplates(ctx context.Context, q querier, ts []model.HiitTemplate) error {
+func (s *PG) upsertHiitTemplates(ctx context.Context, q querier, userID int64, ts []model.HiitTemplate) error {
 	const sql = `
-		INSERT INTO hiit_templates (name, warmup_seconds, cooldown_seconds, created_at, rounds, client_updated_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, now())
-		ON CONFLICT (name) DO UPDATE SET
+		INSERT INTO hiit_templates (user_id, name, warmup_seconds, cooldown_seconds, created_at, rounds, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+		ON CONFLICT (user_id, name) DO UPDATE SET
 			warmup_seconds    = EXCLUDED.warmup_seconds,
 			cooldown_seconds  = EXCLUDED.cooldown_seconds,
 			created_at        = EXCLUDED.created_at,
@@ -373,7 +379,7 @@ func (s *PG) upsertHiitTemplates(ctx context.Context, q querier, ts []model.Hiit
 		if strings.TrimSpace(t.Name) == "" {
 			continue
 		}
-		if skip, err := tombstonedAfter(ctx, q, "hiit_template", normalizeNameKey(t.Name), t.UpdatedAt); err != nil {
+		if skip, err := tombstonedAfter(ctx, q, userID, "hiit_template", normalizeNameKey(t.Name), t.UpdatedAt); err != nil {
 			return err
 		} else if skip {
 			continue
@@ -382,62 +388,62 @@ func (s *PG) upsertHiitTemplates(ctx context.Context, q querier, ts []model.Hiit
 		if err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, sql, t.Name, t.WarmupSeconds, t.CooldownSeconds, t.CreatedAt, rounds, t.UpdatedAt); err != nil {
+		if _, err := q.Exec(ctx, sql, userID, t.Name, t.WarmupSeconds, t.CooldownSeconds, t.CreatedAt, rounds, t.UpdatedAt); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *PG) UpsertDataset(ctx context.Context, ds model.Dataset) error {
+func (s *PG) UpsertDataset(ctx context.Context, userID int64, ds model.Dataset) error {
 	return s.inTx(ctx, func(q querier) error {
 		// Spec order: merge tombstones, apply deletions, then upsert items
 		// (each upsert skips items older than a stored tombstone).
-		if err := upsertTombstones(ctx, q, ds.Tombstones); err != nil {
+		if err := upsertTombstones(ctx, q, userID, ds.Tombstones); err != nil {
 			return err
 		}
 		for _, t := range ds.Tombstones {
-			if err := applyTombstone(ctx, q, t); err != nil {
+			if err := applyTombstone(ctx, q, userID, t); err != nil {
 				return err
 			}
 		}
-		if err := upsertMoves(ctx, q, ds.Moves); err != nil {
+		if err := upsertMoves(ctx, q, userID, ds.Moves); err != nil {
 			return err
 		}
-		if err := s.upsertWorkoutTemplates(ctx, q, ds.WorkoutTemplates); err != nil {
+		if err := s.upsertWorkoutTemplates(ctx, q, userID, ds.WorkoutTemplates); err != nil {
 			return err
 		}
-		if err := s.upsertHiitTemplates(ctx, q, ds.HiitTemplates); err != nil {
+		if err := s.upsertHiitTemplates(ctx, q, userID, ds.HiitTemplates); err != nil {
 			return err
 		}
 		for _, w := range ds.Workouts {
-			if err := upsertWorkout(ctx, q, w); err != nil {
+			if err := upsertWorkout(ctx, q, userID, w); err != nil {
 				return err
 			}
 		}
 		for _, w := range ds.HiitWorkouts {
-			if err := upsertHiitWorkout(ctx, q, w); err != nil {
+			if err := upsertHiitWorkout(ctx, q, userID, w); err != nil {
 				return err
 			}
 		}
-		if err := upsertRegimeTemplates(ctx, q, ds.RegimeTemplates); err != nil {
+		if err := upsertRegimeTemplates(ctx, q, userID, ds.RegimeTemplates); err != nil {
 			return err
 		}
-		return upsertActiveRegime(ctx, q, ds.ActiveRegime)
+		return upsertActiveRegime(ctx, q, userID, ds.ActiveRegime)
 	})
 }
 
-func upsertTombstones(ctx context.Context, q querier, ts []model.Tombstone) error {
+func upsertTombstones(ctx context.Context, q querier, userID int64, ts []model.Tombstone) error {
 	const sql = `
-		INSERT INTO tombstones (entity, key, deleted_at)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (entity, key) DO UPDATE SET
+		INSERT INTO tombstones (user_id, entity, key, deleted_at)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (user_id, entity, key) DO UPDATE SET
 			deleted_at = GREATEST(tombstones.deleted_at, EXCLUDED.deleted_at)`
 	for _, t := range ts {
 		if t.Entity == "" || t.Key == "" {
 			continue
 		}
-		if _, err := q.Exec(ctx, sql, t.Entity, t.Key, t.DeletedAt); err != nil {
+		if _, err := q.Exec(ctx, sql, userID, t.Entity, t.Key, t.DeletedAt); err != nil {
 			return err
 		}
 	}
@@ -445,32 +451,35 @@ func upsertTombstones(ctx context.Context, q querier, ts []model.Tombstone) erro
 }
 
 // applyTombstone deletes the target row when the tombstone is strictly newer.
-func applyTombstone(ctx context.Context, q querier, t model.Tombstone) error {
+func applyTombstone(ctx context.Context, q querier, userID int64, t model.Tombstone) error {
 	var sql string
-	args := []any{t.Key, t.DeletedAt}
+	args := []any{userID, t.Key, t.DeletedAt}
 	switch t.Entity {
 	case "move":
-		sql = `DELETE FROM moves WHERE name = $1 AND client_updated_at < $2`
+		sql = `DELETE FROM moves WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
 	case "workout_template":
-		sql = `DELETE FROM workout_templates WHERE name = $1 AND client_updated_at < $2`
+		sql = `DELETE FROM workout_templates WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
 	case "hiit_template":
-		sql = `DELETE FROM hiit_templates WHERE name = $1 AND client_updated_at < $2`
+		sql = `DELETE FROM hiit_templates WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
 	case "regime_template":
-		sql = `DELETE FROM regime_templates WHERE name = $1 AND client_updated_at < $2`
+		sql = `DELETE FROM regime_templates WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
 	case "workout":
 		started, err := strconv.ParseInt(t.Key, 10, 64)
 		if err != nil {
 			return nil // malformed key: ignore, never fail the sync
 		}
-		sql, args = `DELETE FROM workouts WHERE started_at = $1 AND client_updated_at < $2`, []any{started, t.DeletedAt}
+		sql, args = `DELETE FROM workouts WHERE user_id = $1 AND started_at = $2 AND client_updated_at < $3`,
+			[]any{userID, started, t.DeletedAt}
 	case "hiit_workout":
 		started, err := strconv.ParseInt(t.Key, 10, 64)
 		if err != nil {
 			return nil
 		}
-		sql, args = `DELETE FROM hiit_workouts WHERE started_at = $1 AND client_updated_at < $2`, []any{started, t.DeletedAt}
+		sql, args = `DELETE FROM hiit_workouts WHERE user_id = $1 AND started_at = $2 AND client_updated_at < $3`,
+			[]any{userID, started, t.DeletedAt}
 	case "active_regime":
-		sql, args = `DELETE FROM active_regime WHERE id = 1 AND client_updated_at < $1`, []any{t.DeletedAt}
+		sql, args = `DELETE FROM active_regime WHERE user_id = $1 AND client_updated_at < $2`,
+			[]any{userID, t.DeletedAt}
 	default:
 		return nil // unknown entity from a future client: ignore
 	}
@@ -478,11 +487,11 @@ func applyTombstone(ctx context.Context, q querier, t model.Tombstone) error {
 	return err
 }
 
-func upsertRegimeTemplates(ctx context.Context, q querier, docs []model.RegimeDocument) error {
+func upsertRegimeTemplates(ctx context.Context, q querier, userID int64, docs []model.RegimeDocument) error {
 	const sql = `
-		INSERT INTO regime_templates (name, payload, client_updated_at, updated_at)
-		VALUES ($1, $2, $3, now())
-		ON CONFLICT (name) DO UPDATE SET
+		INSERT INTO regime_templates (user_id, name, payload, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, now())
+		ON CONFLICT (user_id, name) DO UPDATE SET
 			payload           = EXCLUDED.payload,
 			client_updated_at = EXCLUDED.client_updated_at,
 			updated_at        = now()
@@ -492,36 +501,36 @@ func upsertRegimeTemplates(ctx context.Context, q querier, docs []model.RegimeDo
 		if strings.TrimSpace(name) == "" {
 			continue
 		}
-		if skip, err := tombstonedAfter(ctx, q, "regime_template", normalizeNameKey(name), updatedAt); err != nil {
+		if skip, err := tombstonedAfter(ctx, q, userID, "regime_template", normalizeNameKey(name), updatedAt); err != nil {
 			return err
 		} else if skip {
 			continue
 		}
-		if _, err := q.Exec(ctx, sql, name, []byte(d.Raw), updatedAt); err != nil {
+		if _, err := q.Exec(ctx, sql, userID, name, []byte(d.Raw), updatedAt); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func upsertActiveRegime(ctx context.Context, q querier, doc *model.RegimeDocument) error {
+func upsertActiveRegime(ctx context.Context, q querier, userID int64, doc *model.RegimeDocument) error {
 	if doc == nil || len(doc.Raw) == 0 || string(doc.Raw) == "null" {
 		return nil // absence never deletes; only tombstones do
 	}
 	_, updatedAt := doc.Meta()
-	if skip, err := tombstonedAfter(ctx, q, "active_regime", "active", updatedAt); err != nil {
+	if skip, err := tombstonedAfter(ctx, q, userID, "active_regime", "active", updatedAt); err != nil {
 		return err
 	} else if skip {
 		return nil
 	}
 	const sql = `
-		INSERT INTO active_regime (id, payload, client_updated_at, updated_at)
-		VALUES (1, $1, $2, now())
-		ON CONFLICT (id) DO UPDATE SET
+		INSERT INTO active_regime (user_id, payload, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (user_id) DO UPDATE SET
 			payload           = EXCLUDED.payload,
 			client_updated_at = EXCLUDED.client_updated_at,
 			updated_at        = now()
 		WHERE active_regime.client_updated_at < EXCLUDED.client_updated_at`
-	_, err := q.Exec(ctx, sql, []byte(doc.Raw), updatedAt)
+	_, err := q.Exec(ctx, sql, userID, []byte(doc.Raw), updatedAt)
 	return err
 }

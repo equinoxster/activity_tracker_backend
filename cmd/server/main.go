@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"training-calculator-backup/internal/auth"
 	"training-calculator-backup/internal/config"
 	"training-calculator-backup/internal/httpapi"
 	"training-calculator-backup/internal/store"
@@ -45,9 +46,30 @@ func run() error {
 	}
 	defer pool.Close()
 
+	pg := store.New(pool)
+
+	// First boot: turn the migration's placeholder admin into a real account.
+	needsAdmin, err := pg.NeedsBootstrapAdmin(ctx)
+	if err != nil {
+		return err
+	}
+	if needsAdmin {
+		if cfg.AdminUsername == "" || cfg.AdminPassword == "" {
+			return errors.New("no users exist yet: ADMIN_USERNAME and ADMIN_PASSWORD are required for first boot")
+		}
+		hash, err := auth.HashPassword(cfg.AdminPassword)
+		if err != nil {
+			return err
+		}
+		if err := pg.EnsureBootstrapAdmin(ctx, cfg.AdminUsername, hash); err != nil {
+			return err
+		}
+		slog.Info("bootstrap admin created", "username", cfg.AdminUsername)
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.NewRouter(cfg.APIKey, store.New(pool), cfg.MaxBodyBytes),
+		Handler:           httpapi.NewRouter(pg, pg, cfg.StaticDir, cfg.MaxBodyBytes),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -60,7 +82,14 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", srv.Addr)
+		if cfg.TLSEnabled() {
+			slog.Info("listening (https)", "addr", srv.Addr)
+			if err := srv.ListenAndServeTLS(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+			return
+		}
+		slog.Info("listening (http)", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

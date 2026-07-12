@@ -9,20 +9,20 @@ import (
 
 // Config holds all runtime configuration, sourced from environment variables.
 type Config struct {
-	APIKey       string
-	DatabaseURL  string
-	Port         string
-	MaxBodyBytes int64
-	LogLevel     string
+	DatabaseURL   string
+	Port          string
+	MaxBodyBytes  int64
+	LogLevel      string
+	TLSCertFile   string
+	TLSKeyFile    string
+	StaticDir     string
+	AdminUsername string
+	AdminPassword string
 }
 
 // Load reads and validates configuration from the environment.
 // It fails fast if a required variable is missing or malformed.
 func Load() (*Config, error) {
-	apiKey := os.Getenv("BACKUP_API_KEY")
-	if apiKey == "" {
-		return nil, errors.New("BACKUP_API_KEY is required")
-	}
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
 		return nil, errors.New("DATABASE_URL is required")
@@ -37,14 +37,27 @@ func Load() (*Config, error) {
 		maxBody = n
 	}
 
+	certFile := os.Getenv("TLS_CERT_FILE")
+	keyFile := os.Getenv("TLS_KEY_FILE")
+	if (certFile == "") != (keyFile == "") {
+		return nil, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be set together")
+	}
+
 	return &Config{
-		APIKey:       apiKey,
-		DatabaseURL:  dbURL,
-		Port:         getenvDefault("PORT", "8080"),
-		MaxBodyBytes: maxBody,
-		LogLevel:     getenvDefault("LOG_LEVEL", "info"),
+		DatabaseURL:   dbURL,
+		Port:          getenvDefault("PORT", "8080"),
+		MaxBodyBytes:  maxBody,
+		LogLevel:      getenvDefault("LOG_LEVEL", "info"),
+		TLSCertFile:   certFile,
+		TLSKeyFile:    keyFile,
+		StaticDir:     os.Getenv("STATIC_DIR"),
+		AdminUsername: os.Getenv("ADMIN_USERNAME"),
+		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
 	}, nil
 }
+
+// TLSEnabled reports whether the server should serve HTTPS.
+func (c *Config) TLSEnabled() bool { return c.TLSCertFile != "" && c.TLSKeyFile != "" }
 
 func getenvDefault(key, def string) string {
 	if v := os.Getenv(key); v != "" {
