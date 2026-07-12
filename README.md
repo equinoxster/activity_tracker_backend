@@ -10,6 +10,33 @@ a `moves` column (migration `0002_laterality.sql`). Workout entries carry a `sid
 (`"BOTH"` default, `"LEFT"`, `"RIGHT"`); entries are stored as JSONB, so `side` round-trips
 without a schema change. Both fields default when omitted, so older clients interoperate.
 
+### Contract v2 (migration `0003_sync_v2.sql`)
+
+Multi-device last-write-wins sync. Every item carries a client-set `updated_at`
+(epoch millis): an incoming item replaces the stored one only when its
+`updated_at` is strictly newer. Additions:
+
+- Moves gain `tracking_mode` (`"WEIGHT"` default, or `"TIME"`); workout and
+  template entries gain `duration_seconds` (JSONB passthrough).
+- `workouts`, `hiit_workouts`, `workout_templates`, `hiit_templates`, `moves`
+  all carry `updated_at`; the single-workout `POST /workouts` body accepts it too.
+- **`regime_templates`** (array) and **`active_regime`** (object or `null`):
+  opaque client documents stored verbatim as JSONB; the server extracts only
+  `name`/`updated_at` for keying and LWW. Pushing `"active_regime": null`
+  never deletes the stored one.
+- **`tombstones`** (array of `{"entity","key","deleted_at"}`): deletions.
+  Entities: `move`, `workout_template`, `hiit_template`, `workout`,
+  `hiit_workout`, `regime_template`, `active_regime`. Keys are
+  lowercased+trimmed names, decimal `started_at`, or `"active"`. A tombstone
+  deletes an item only when `deleted_at` is newer than the item's
+  `updated_at`; a newer item resurrects. Tombstones merge by max and are
+  returned by `GET /sync`.
+
+v1 clients still work: their payloads parse with `updated_at = 0`, so new
+items insert but existing ones are never overwritten.
+
+Operations (deploy, backup, reset, troubleshooting): see `RUNBOOK.md`.
+
 ## Run
 
     export BACKUP_API_KEY=change-me
