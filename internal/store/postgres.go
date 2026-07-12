@@ -391,6 +391,16 @@ func (s *PG) upsertHiitTemplates(ctx context.Context, q querier, ts []model.Hiit
 
 func (s *PG) UpsertDataset(ctx context.Context, ds model.Dataset) error {
 	return s.inTx(ctx, func(q querier) error {
+		// Spec order: merge tombstones, apply deletions, then upsert items
+		// (each upsert skips items older than a stored tombstone).
+		if err := upsertTombstones(ctx, q, ds.Tombstones); err != nil {
+			return err
+		}
+		for _, t := range ds.Tombstones {
+			if err := applyTombstone(ctx, q, t); err != nil {
+				return err
+			}
+		}
 		if err := upsertMoves(ctx, q, ds.Moves); err != nil {
 			return err
 		}
@@ -410,6 +420,108 @@ func (s *PG) UpsertDataset(ctx context.Context, ds model.Dataset) error {
 				return err
 			}
 		}
-		return nil
+		if err := upsertRegimeTemplates(ctx, q, ds.RegimeTemplates); err != nil {
+			return err
+		}
+		return upsertActiveRegime(ctx, q, ds.ActiveRegime)
 	})
+}
+
+func upsertTombstones(ctx context.Context, q querier, ts []model.Tombstone) error {
+	const sql = `
+		INSERT INTO tombstones (entity, key, deleted_at)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (entity, key) DO UPDATE SET
+			deleted_at = GREATEST(tombstones.deleted_at, EXCLUDED.deleted_at)`
+	for _, t := range ts {
+		if t.Entity == "" || t.Key == "" {
+			continue
+		}
+		if _, err := q.Exec(ctx, sql, t.Entity, t.Key, t.DeletedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyTombstone deletes the target row when the tombstone is strictly newer.
+func applyTombstone(ctx context.Context, q querier, t model.Tombstone) error {
+	var sql string
+	args := []any{t.Key, t.DeletedAt}
+	switch t.Entity {
+	case "move":
+		sql = `DELETE FROM moves WHERE name = $1 AND client_updated_at < $2`
+	case "workout_template":
+		sql = `DELETE FROM workout_templates WHERE name = $1 AND client_updated_at < $2`
+	case "hiit_template":
+		sql = `DELETE FROM hiit_templates WHERE name = $1 AND client_updated_at < $2`
+	case "regime_template":
+		sql = `DELETE FROM regime_templates WHERE name = $1 AND client_updated_at < $2`
+	case "workout":
+		started, err := strconv.ParseInt(t.Key, 10, 64)
+		if err != nil {
+			return nil // malformed key: ignore, never fail the sync
+		}
+		sql, args = `DELETE FROM workouts WHERE started_at = $1 AND client_updated_at < $2`, []any{started, t.DeletedAt}
+	case "hiit_workout":
+		started, err := strconv.ParseInt(t.Key, 10, 64)
+		if err != nil {
+			return nil
+		}
+		sql, args = `DELETE FROM hiit_workouts WHERE started_at = $1 AND client_updated_at < $2`, []any{started, t.DeletedAt}
+	case "active_regime":
+		sql, args = `DELETE FROM active_regime WHERE id = 1 AND client_updated_at < $1`, []any{t.DeletedAt}
+	default:
+		return nil // unknown entity from a future client: ignore
+	}
+	_, err := q.Exec(ctx, sql, args...)
+	return err
+}
+
+func upsertRegimeTemplates(ctx context.Context, q querier, docs []model.RegimeDocument) error {
+	const sql = `
+		INSERT INTO regime_templates (name, payload, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (name) DO UPDATE SET
+			payload           = EXCLUDED.payload,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE regime_templates.client_updated_at < EXCLUDED.client_updated_at`
+	for _, d := range docs {
+		name, updatedAt := d.Meta()
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		if skip, err := tombstonedAfter(ctx, q, "regime_template", normalizeNameKey(name), updatedAt); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
+		if _, err := q.Exec(ctx, sql, name, []byte(d.Raw), updatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func upsertActiveRegime(ctx context.Context, q querier, doc *model.RegimeDocument) error {
+	if doc == nil || len(doc.Raw) == 0 || string(doc.Raw) == "null" {
+		return nil // absence never deletes; only tombstones do
+	}
+	_, updatedAt := doc.Meta()
+	if skip, err := tombstonedAfter(ctx, q, "active_regime", "active", updatedAt); err != nil {
+		return err
+	} else if skip {
+		return nil
+	}
+	const sql = `
+		INSERT INTO active_regime (id, payload, client_updated_at, updated_at)
+		VALUES (1, $1, $2, now())
+		ON CONFLICT (id) DO UPDATE SET
+			payload           = EXCLUDED.payload,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE active_regime.client_updated_at < EXCLUDED.client_updated_at`
+	_, err := q.Exec(ctx, sql, []byte(doc.Raw), updatedAt)
+	return err
 }

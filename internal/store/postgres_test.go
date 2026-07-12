@@ -3,8 +3,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -291,4 +293,120 @@ func TestV1Payload_InsertsButNeverOverwrites(t *testing.T) {
 	ds, err = s.LoadDataset(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "first", ds.Moves[0].WeightNote)
+}
+
+func regimeDoc(t *testing.T, name string, updatedAt int64, extra string) model.RegimeDocument {
+	t.Helper()
+	raw := `{"name":` + string(mustJSON(t, name)) + `,"updated_at":` +
+		strconv.FormatInt(updatedAt, 10) + extra + `}`
+	return model.RegimeDocument{Raw: json.RawMessage(raw)}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return b
+}
+
+func TestTombstone_DeletesOlderSparesNewer(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	s := New(testPool)
+
+	require.NoError(t, s.UpsertMoves(ctx, []model.Move{
+		{Name: "Old Move", UpdatedAt: 100},
+		{Name: "New Move", UpdatedAt: 300},
+	}))
+	ds := model.NewEmptyDataset()
+	ds.Tombstones = []model.Tombstone{
+		{Entity: "move", Key: "old move", DeletedAt: 200},
+		{Entity: "move", Key: "new move", DeletedAt: 200},
+	}
+	require.NoError(t, s.UpsertDataset(ctx, ds))
+
+	got, err := s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, got.Moves, 1)
+	require.Equal(t, "New Move", got.Moves[0].Name)
+	require.Len(t, got.Tombstones, 2)
+}
+
+func TestTombstone_BlocksStaleIncomingButAllowsResurrection(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	s := New(testPool)
+
+	ds := model.NewEmptyDataset()
+	ds.Tombstones = []model.Tombstone{{Entity: "workout", Key: "1000", DeletedAt: 500}}
+	require.NoError(t, s.UpsertDataset(ctx, ds))
+
+	// Stale incoming (older than tombstone): stays deleted.
+	require.NoError(t, s.UpsertWorkout(ctx, model.Workout{StartedAt: 1000, UpdatedAt: 400}))
+	got, err := s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Empty(t, got.Workouts)
+
+	// Newer incoming resurrects.
+	require.NoError(t, s.UpsertWorkout(ctx, model.Workout{StartedAt: 1000, UpdatedAt: 600}))
+	got, err = s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, got.Workouts, 1)
+}
+
+func TestTombstone_MergesByMaxDeletedAt(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	s := New(testPool)
+
+	ds := model.NewEmptyDataset()
+	ds.Tombstones = []model.Tombstone{{Entity: "move", Key: "x", DeletedAt: 300}}
+	require.NoError(t, s.UpsertDataset(ctx, ds))
+	ds.Tombstones = []model.Tombstone{{Entity: "move", Key: "x", DeletedAt: 100}}
+	require.NoError(t, s.UpsertDataset(ctx, ds))
+
+	got, err := s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, got.Tombstones, 1)
+	require.Equal(t, int64(300), got.Tombstones[0].DeletedAt)
+}
+
+func TestRegime_RoundTripAndLWW(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	s := New(testPool)
+
+	ds := model.NewEmptyDataset()
+	ds.RegimeTemplates = []model.RegimeDocument{regimeDoc(t, "Block", 100, `,"total_loops":4`)}
+	active := regimeDoc(t, "Block", 100, `,"status":"ACTIVE","current_loop":1`)
+	ds.ActiveRegime = &active
+	require.NoError(t, s.UpsertDataset(ctx, ds))
+
+	// Newer active regime wins; older regime template ignored.
+	ds2 := model.NewEmptyDataset()
+	newer := regimeDoc(t, "Block", 200, `,"status":"ACTIVE","current_loop":2`)
+	ds2.ActiveRegime = &newer
+	ds2.RegimeTemplates = []model.RegimeDocument{regimeDoc(t, "Block", 50, `,"total_loops":9`)}
+	require.NoError(t, s.UpsertDataset(ctx, ds2))
+
+	got, err := s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, got.RegimeTemplates, 1)
+	require.Contains(t, string(got.RegimeTemplates[0].Raw), `"total_loops": 4`)
+	require.NotNil(t, got.ActiveRegime)
+	require.Contains(t, string(got.ActiveRegime.Raw), `"current_loop": 2`)
+
+	// Pushing a dataset with no active regime does NOT delete the stored one.
+	require.NoError(t, s.UpsertDataset(ctx, model.NewEmptyDataset()))
+	got, err = s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, got.ActiveRegime)
+
+	// Only a tombstone deletes it.
+	ds3 := model.NewEmptyDataset()
+	ds3.Tombstones = []model.Tombstone{{Entity: "active_regime", Key: "active", DeletedAt: 300}}
+	require.NoError(t, s.UpsertDataset(ctx, ds3))
+	got, err = s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Nil(t, got.ActiveRegime)
 }
