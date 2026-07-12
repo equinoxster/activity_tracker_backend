@@ -46,7 +46,8 @@ user is implied by the token, and every endpoint moved under `/api`:
   `GET /api/auth/me`, `GET/POST /api/sync`, `POST /api/workouts`
 - Admin only: `GET/POST /api/admin/users`, `PATCH /api/admin/users/{id}`
   (`{password?,role?,disabled?}`), `DELETE /api/admin/users/{id}` (cascades
-  the user's data; self-delete and demoting/disabling the last admin → 400)
+  the user's data; self-delete and demoting/disabling the last admin → 400),
+  `GET /api/admin/users/{id}/sync` (read-only view of that user's dataset)
 
 Passwords are bcrypt-hashed; tokens are opaque (server stores the sha256) and
 revocable. `X-Api-Key` and `POST /moves` are retired. The server serves TLS

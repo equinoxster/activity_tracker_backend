@@ -26,6 +26,7 @@ type UserStore interface {
 	ResolveToken(ctx context.Context, tokenHash string) (*store.User, error)
 	DeleteToken(ctx context.Context, tokenHash string) error
 	GetUserByUsername(ctx context.Context, username string) (*store.User, string, error)
+	GetUserByID(ctx context.Context, id int64) (*store.User, error)
 	CreateToken(ctx context.Context, tokenHash string, userID int64) error
 	CreateUser(ctx context.Context, username, passwordHash, role string) (store.User, error)
 	ListUsers(ctx context.Context) ([]store.User, error)

@@ -59,6 +59,23 @@ func (s *PG) GetUserByUsername(ctx context.Context, username string) (*User, str
 	}
 }
 
+// GetUserByID returns the user, or nil when absent.
+func (s *PG) GetUserByID(ctx context.Context, id int64) (*User, error) {
+	var u User
+	err := s.pool.QueryRow(ctx,
+		`SELECT id, username, role, disabled, created_at FROM users WHERE id = $1`,
+		id,
+	).Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.CreatedAt)
+	switch {
+	case err == nil:
+		return &u, nil
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	default:
+		return nil, err
+	}
+}
+
 func (s *PG) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id, username, role, disabled, created_at FROM users ORDER BY username`)
