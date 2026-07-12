@@ -33,6 +33,8 @@ type UserStore interface {
 	UpdateUser(ctx context.Context, id int64, passwordHash *string, role *string, disabled *bool) error
 	DeleteUser(ctx context.Context, id int64) error
 	CountAdmins(ctx context.Context) (int, error)
+	RecordLoginAttempt(ctx context.Context, ip, username string, success bool) error
+	ListLoginAttempts(ctx context.Context, limit int) ([]store.LoginAttempt, error)
 }
 
 // BearerAuth resolves "Authorization: Bearer <token>" to a user and stores it

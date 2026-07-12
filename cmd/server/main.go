@@ -73,7 +73,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.NewRouter(pg, pg, pg, cfg.PhotosDir, cfg.StaticDir, cfg.MaxBodyBytes),
+		Handler:           httpapi.NewRouter(pg, pg, pg, cfg.PhotosDir, cfg.StaticDir, cfg.MaxBodyBytes, cfg.TrustProxy),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,

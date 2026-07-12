@@ -229,6 +229,12 @@ func (f *fakeUsers) ResolveToken(_ context.Context, tokenHash string) (*store.Us
 	return &copyU, nil
 }
 
+func (f *fakeUsers) RecordLoginAttempt(_ context.Context, _, _ string, _ bool) error { return nil }
+
+func (f *fakeUsers) ListLoginAttempts(_ context.Context, _ int) ([]store.LoginAttempt, error) {
+	return []store.LoginAttempt{}, nil
+}
+
 func (f *fakeUsers) DeleteToken(_ context.Context, tokenHash string) error {
 	delete(f.tokens, tokenHash)
 	return nil
@@ -250,7 +256,7 @@ func newTestEnv(t *testing.T, staticDir string) *testEnv {
 	fu := newFakeUsers()
 	fp := newFakePhotos()
 	photosDir := t.TempDir()
-	srv := httptest.NewServer(NewRouter(fs, fu, fp, photosDir, staticDir, 1<<20))
+	srv := httptest.NewServer(NewRouter(fs, fu, fp, photosDir, staticDir, 1<<20, false))
 	t.Cleanup(srv.Close)
 	return &testEnv{srv: srv, store: fs, users: fu, photos: fp, photosDir: photosDir}
 }

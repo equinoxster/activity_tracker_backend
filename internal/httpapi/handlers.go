@@ -10,15 +10,20 @@ import (
 
 // Handlers holds dependencies for the HTTP handlers.
 type Handlers struct {
-	store     store.Store
-	users     UserStore
-	photos    PhotoStore
-	photosDir string
-	maxBody   int64
+	store      store.Store
+	users      UserStore
+	photos     PhotoStore
+	photosDir  string
+	maxBody    int64
+	guard      *LoginGuard
+	trustProxy bool
 }
 
-func NewHandlers(s store.Store, users UserStore, photos PhotoStore, photosDir string, maxBody int64) *Handlers {
-	return &Handlers{store: s, users: users, photos: photos, photosDir: photosDir, maxBody: maxBody}
+func NewHandlers(s store.Store, users UserStore, photos PhotoStore, photosDir string, maxBody int64, trustProxy bool) *Handlers {
+	return &Handlers{
+		store: s, users: users, photos: photos, photosDir: photosDir, maxBody: maxBody,
+		guard: NewLoginGuard(nil), trustProxy: trustProxy,
+	}
 }
 
 // workoutUpload is the POST /workouts request: a standard or HIIT workout,

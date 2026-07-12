@@ -2,7 +2,10 @@
 package httpapi
 
 import (
+	"fmt"
+	"log/slog"
 	"net/http"
+	"time"
 
 	"training-calculator-backup/internal/auth"
 )
@@ -22,6 +25,24 @@ func (h *Handlers) Login(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	ip := clientIP(r, h.trustProxy)
+	recordAttempt := func(success bool) {
+		if err := h.users.RecordLoginAttempt(r.Context(), ip, req.Username, success); err != nil {
+			slog.Error("record login attempt", "err", err)
+		}
+	}
+	// Brute-force gates run BEFORE any bcrypt work.
+	if blocked, retry := h.guard.CheckIP(ip); blocked {
+		recordAttempt(false)
+		tooManyAttempts(w, retry)
+		return
+	}
+	if locked, retry := h.guard.CheckAccount(req.Username); locked {
+		recordAttempt(false)
+		tooManyAttempts(w, retry)
+		return
+	}
+
 	u, hash, err := h.users.GetUserByUsername(r.Context(), req.Username)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
@@ -29,9 +50,13 @@ func (h *Handlers) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	// Same response for unknown user, disabled user, and wrong password.
 	if u == nil || u.Disabled || hash == "" || !auth.CheckPassword(hash, req.Password) {
+		h.guard.RecordFailure(ip, req.Username)
+		recordAttempt(false)
 		writeJSONError(w, http.StatusUnauthorized, "invalid credentials")
 		return
 	}
+	h.guard.RecordSuccess(req.Username)
+	recordAttempt(true)
 	token, tokenHash, err := auth.NewToken()
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
@@ -63,5 +88,29 @@ func (h *Handlers) Me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"username": u.Username,
 		"role":     u.Role,
+	})
+}
+
+func tooManyAttempts(w http.ResponseWriter, retry time.Duration) {
+	seconds := int(retry.Seconds())
+	if seconds < 1 {
+		seconds = 1
+	}
+	w.Header().Set("Retry-After", fmt.Sprintf("%d", seconds))
+	writeJSONError(w, http.StatusTooManyRequests, "too many attempts")
+}
+
+// AdminLoginAttempts returns the recent audit trail plus currently active blocks.
+func (h *Handlers) AdminLoginAttempts(w http.ResponseWriter, r *http.Request) {
+	attempts, err := h.users.ListLoginAttempts(r.Context(), 100)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	blockedIPs, lockedAccounts := h.guard.Snapshot()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"attempts":        attempts,
+		"blocked_ips":     blockedIPs,
+		"locked_accounts": lockedAccounts,
 	})
 }

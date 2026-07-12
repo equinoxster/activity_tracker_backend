@@ -60,7 +60,7 @@ func TestContract_PushThenPull(t *testing.T) {
 	defer pool.Close()
 
 	pg := store.New(pool)
-	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20))
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20, false))
 	defer srv.Close()
 	token := createAndLogin(t, pg, srv.URL, "contract1", "pw")
 
@@ -149,7 +149,7 @@ func TestContract_V2LWWAndTombstones(t *testing.T) {
 	defer pool.Close()
 
 	pg := store.New(pool)
-	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20))
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20, false))
 	defer srv.Close()
 	token := createAndLogin(t, pg, srv.URL, "contract2", "pw")
 	otherToken := createAndLogin(t, pg, srv.URL, "bystander", "pw")
@@ -273,7 +273,7 @@ func TestContract_ProfileAndBloodPressures(t *testing.T) {
 	defer pool.Close()
 
 	pg := store.New(pool)
-	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20))
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20, false))
 	defer srv.Close()
 	token := createAndLogin(t, pg, srv.URL, "contract3", "pw")
 
@@ -357,4 +357,104 @@ func TestContract_ProfileAndBloodPressures(t *testing.T) {
 	ds = pull()
 	require.Len(t, ds.BloodPressures, 2)
 	require.Equal(t, 132, ds.BloodPressures[0].Systolic)
+}
+
+func TestContract_LoginRateLimitAndTokenExpiry(t *testing.T) {
+	ctx := context.Background()
+	container, err := tcpostgres.Run(ctx, "postgres:16-alpine",
+		tcpostgres.WithDatabase("training"),
+		tcpostgres.WithUsername("test"),
+		tcpostgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
+	)
+	require.NoError(t, err)
+	defer func() { _ = container.Terminate(ctx) }()
+
+	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+	require.NoError(t, store.Migrate(dsn))
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	pg := store.New(pool)
+
+	// trustProxy on so the test can vary the caller IP via X-Forwarded-For.
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20, true))
+	defer srv.Close()
+
+	hash, err := auth.HashPassword("right-pw")
+	require.NoError(t, err)
+	_, err = pg.CreateUser(ctx, "victim", hash, "user")
+	require.NoError(t, err)
+	_, err = pg.CreateUser(ctx, "other", hash, "user")
+	require.NoError(t, err)
+	_, err = pg.CreateUser(ctx, "fresh", hash, "user")
+	require.NoError(t, err)
+
+	login := func(ip, username, password string) *http.Response {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/login",
+			strings.NewReader(`{"username":"`+username+`","password":"`+password+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", ip)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		return resp
+	}
+
+	// Same IP hammering: five failures block the IP even for correct creds.
+	for i := 0; i < 5; i++ {
+		require.Equal(t, http.StatusUnauthorized, login("10.0.0.1", "other", "wrong").StatusCode)
+	}
+	blocked := login("10.0.0.1", "other", "right-pw")
+	require.Equal(t, http.StatusTooManyRequests, blocked.StatusCode)
+	require.NotEmpty(t, blocked.Header.Get("Retry-After"))
+
+	// Rotating IPs against one account: the 5th consecutive failure locks the
+	// account itself, so even a fresh IP with the right password gets 429.
+	ips := []string{"10.0.1.1", "10.0.1.2", "10.0.1.3", "10.0.1.4", "10.0.1.5"}
+	for _, ip := range ips {
+		require.Equal(t, http.StatusUnauthorized, login(ip, "victim", "wrong").StatusCode)
+	}
+	require.Equal(t, http.StatusTooManyRequests, login("10.0.1.6", "victim", "right-pw").StatusCode)
+
+	// An untouched account from a clean IP still logs in fine.
+	okResp := func() map[string]string {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/login",
+			strings.NewReader(`{"username":"fresh","password":"right-pw"}`))
+		req.Header.Set("X-Forwarded-For", "10.0.2.9")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		var body map[string]string
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		return body
+	}()
+	token := okResp["token"]
+	require.NotEmpty(t, token)
+
+	// Audit trail exists.
+	var attempts int
+	require.NoError(t, pool.QueryRow(ctx,
+		`SELECT count(*) FROM login_attempts WHERE success = false`).Scan(&attempts))
+	require.GreaterOrEqual(t, attempts, 10)
+
+	// Token works, then expires via SQL, then is rejected.
+	authedGet := func() int {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/sync", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Forwarded-For", "10.0.2.9")
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	require.Equal(t, http.StatusOK, authedGet())
+	_, err = pool.Exec(ctx, `UPDATE auth_tokens SET expires_at = now() - interval '1 day'`)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusUnauthorized, authedGet())
 }

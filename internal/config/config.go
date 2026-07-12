@@ -19,6 +19,7 @@ type Config struct {
 	PhotosDir     string
 	AdminUsername string
 	AdminPassword string
+	TrustProxy    bool
 }
 
 // Load reads and validates configuration from the environment.
@@ -58,6 +59,7 @@ func Load() (*Config, error) {
 		TLSKeyFile:    keyFile,
 		StaticDir:     os.Getenv("STATIC_DIR"),
 		PhotosDir:     photosDir,
+		TrustProxy:    os.Getenv("TRUST_PROXY") == "1" || os.Getenv("TRUST_PROXY") == "true",
 		AdminUsername: os.Getenv("ADMIN_USERNAME"),
 		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
 	}, nil
