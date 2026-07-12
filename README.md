@@ -81,6 +81,21 @@ always stored in grams, one per calendar date:
 - Additive: v3 clients that never send the array are unaffected — a missing
   array is treated as empty and never deletes anything (only tombstones do).
 
+### Photos API (migration `0007_photos.sql`)
+
+Progression photos live OUTSIDE the sync document: JPEG files on the
+`photodata` volume (`PHOTOS_DIR`, layout `<user_id>/<taken_at>_<rand>.jpg`),
+metadata in Postgres. Bearer-authenticated, owner-scoped endpoints:
+
+- `POST /api/photos` — multipart form `taken_at` (epoch ms) + `file`
+  (JPEG only, sniffed; max 10 MB → 413/415 otherwise) → `{id, taken_at, size_bytes}`
+- `GET /api/photos` — `[{id, taken_at, size_bytes}]`, newest first
+- `GET /api/photos/{id}` — the image bytes; 404 when missing OR owned by
+  another user (admins included — photos are never browsable by others)
+- `DELETE /api/photos/{id}` — removes file + row; same 404 rule
+
+Deleting a user cascades their photo rows and removes their photo directory.
+
 Operations (deploy, certificates, backup, reset, troubleshooting): see `RUNBOOK.md`.
 
 ## Run

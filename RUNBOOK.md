@@ -183,3 +183,15 @@ case-insensitive), per workout (keyed by start timestamp), plus one active
 regime document and a tombstone per deletion. Users see only their own data.
 Conflict resolution is last-write-wins on the client-set `updated_at`;
 deletions win over older edits and lose to newer ones.
+
+## Photo storage
+
+Progression photos are files on the named volume `photodata` (mounted at
+`/photos`, env `PHOTOS_DIR`), one subdirectory per user id. Metadata lives in
+Postgres, so **both** `pgdata` and `photodata` must be backed up together:
+
+    docker run --rm -v training-calculator-backup_photodata:/photos \
+      -v "$PWD":/backup alpine tar czf /backup/photodata-backup.tar.gz -C /photos .
+
+Deleting a user from the admin panel removes their photo directory from the
+volume. `docker compose down -v` deletes photos along with the database.
