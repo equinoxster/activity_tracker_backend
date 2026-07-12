@@ -126,12 +126,20 @@ func (d RegimeDocument) Meta() (name string, updatedAt int64) {
 	return m.Name, m.UpdatedAt
 }
 
+// BodyWeight is one body-weight log entry: grams, keyed by ISO date (one per day).
+type BodyWeight struct {
+	Date      string `json:"date"`
+	Grams     int64  `json:"grams"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
 type Dataset struct {
 	Moves            []Move            `json:"moves"`
 	WorkoutTemplates []WorkoutTemplate `json:"workout_templates"`
 	HiitTemplates    []HiitTemplate    `json:"hiit_templates"`
 	Workouts         []Workout         `json:"workouts"`
 	HiitWorkouts     []HiitWorkout     `json:"hiit_workouts"`
+	BodyWeights      []BodyWeight      `json:"body_weights"`
 	RegimeTemplates  []RegimeDocument  `json:"regime_templates"`
 	ActiveRegime     *RegimeDocument   `json:"active_regime"`
 	Tombstones       []Tombstone       `json:"tombstones"`
@@ -146,6 +154,7 @@ func NewEmptyDataset() Dataset {
 		HiitTemplates:    []HiitTemplate{},
 		Workouts:         []Workout{},
 		HiitWorkouts:     []HiitWorkout{},
+		BodyWeights:      []BodyWeight{},
 		RegimeTemplates:  []RegimeDocument{},
 		Tombstones:       []Tombstone{},
 	}

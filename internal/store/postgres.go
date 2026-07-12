@@ -101,6 +101,31 @@ func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Mov
 	return nil
 }
 
+func upsertBodyWeights(ctx context.Context, q querier, userID int64, weights []model.BodyWeight) error {
+	const sql = `
+		INSERT INTO body_weights (user_id, date, grams, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, now())
+		ON CONFLICT (user_id, date) DO UPDATE SET
+			grams             = EXCLUDED.grams,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE body_weights.client_updated_at < EXCLUDED.client_updated_at`
+	for _, w := range weights {
+		if strings.TrimSpace(w.Date) == "" || w.Grams <= 0 {
+			continue
+		}
+		if skip, err := tombstonedAfter(ctx, q, userID, "body_weight", w.Date, w.UpdatedAt); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
+		if _, err := q.Exec(ctx, sql, userID, w.Date, w.Grams, w.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // LoadDataset returns all data owned by userID. Slices are always non-nil.
 func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, error) {
 	ds := model.NewEmptyDataset()
@@ -213,6 +238,23 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 		ds.HiitTemplates = append(ds.HiitTemplates, t)
 	}
 	if err := htRows.Err(); err != nil {
+		return ds, err
+	}
+
+	bwRows, err := s.pool.Query(ctx,
+		`SELECT date, grams, client_updated_at FROM body_weights WHERE user_id = $1 ORDER BY date`, userID)
+	if err != nil {
+		return ds, err
+	}
+	defer bwRows.Close()
+	for bwRows.Next() {
+		var bw model.BodyWeight
+		if err := bwRows.Scan(&bw.Date, &bw.Grams, &bw.UpdatedAt); err != nil {
+			return ds, err
+		}
+		ds.BodyWeights = append(ds.BodyWeights, bw)
+	}
+	if err := bwRows.Err(); err != nil {
 		return ds, err
 	}
 
@@ -426,6 +468,9 @@ func (s *PG) UpsertDataset(ctx context.Context, userID int64, ds model.Dataset) 
 				return err
 			}
 		}
+		if err := upsertBodyWeights(ctx, q, userID, ds.BodyWeights); err != nil {
+			return err
+		}
 		if err := upsertRegimeTemplates(ctx, q, userID, ds.RegimeTemplates); err != nil {
 			return err
 		}
@@ -463,6 +508,8 @@ func applyTombstone(ctx context.Context, q querier, userID int64, t model.Tombst
 		sql = `DELETE FROM hiit_templates WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
 	case "regime_template":
 		sql = `DELETE FROM regime_templates WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
+	case "body_weight":
+		sql = `DELETE FROM body_weights WHERE user_id = $1 AND date = $2 AND client_updated_at < $3`
 	case "workout":
 		started, err := strconv.ParseInt(t.Key, 10, 64)
 		if err != nil {

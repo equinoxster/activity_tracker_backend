@@ -64,7 +64,7 @@ func resetDB(t *testing.T) {
 	ctx := context.Background()
 	_, err := testPool.Exec(ctx,
 		`TRUNCATE moves, workouts, hiit_workouts, workout_templates, hiit_templates,
-		         regime_templates, active_regime, tombstones, auth_tokens`)
+		         regime_templates, active_regime, body_weights, tombstones, auth_tokens`)
 	require.NoError(t, err)
 	_, err = testPool.Exec(ctx, `DELETE FROM users WHERE id <> 1`)
 	require.NoError(t, err)
@@ -464,4 +464,67 @@ func TestUserIsolation(t *testing.T) {
 	got2, err = s.LoadDataset(ctx, other.ID)
 	require.NoError(t, err)
 	require.Len(t, got2.Workouts, 1)
+}
+
+func TestUpsertBodyWeights_LWWAndTombstones(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	st := New(testPool)
+
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{
+		BodyWeights: []model.BodyWeight{{Date: "2026-07-10", Grams: 84600, UpdatedAt: 10}},
+	}))
+
+	// Older write is ignored (strict LWW).
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{
+		BodyWeights: []model.BodyWeight{{Date: "2026-07-10", Grams: 80000, UpdatedAt: 5}},
+	}))
+	ds, err := st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, ds.BodyWeights, 1)
+	require.Equal(t, int64(84600), ds.BodyWeights[0].Grams)
+
+	// Strictly newer write wins.
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{
+		BodyWeights: []model.BodyWeight{{Date: "2026-07-10", Grams: 85000, UpdatedAt: 20}},
+	}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, int64(85000), ds.BodyWeights[0].Grams)
+
+	// A newer tombstone deletes; an older item cannot resurrect.
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{
+		Tombstones: []model.Tombstone{{Entity: "body_weight", Key: "2026-07-10", DeletedAt: 30}},
+	}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, ds.BodyWeights)
+
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{
+		BodyWeights: []model.BodyWeight{{Date: "2026-07-10", Grams: 84000, UpdatedAt: 25}},
+	}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, ds.BodyWeights)
+
+	// Blank date and non-positive grams are skipped.
+	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{
+		BodyWeights: []model.BodyWeight{{Date: "  ", Grams: 1000, UpdatedAt: 40}, {Date: "2026-07-11", Grams: 0, UpdatedAt: 40}},
+	}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, ds.BodyWeights)
+
+	// Per-user isolation.
+	u, err := st.CreateUser(ctx, "bw-user2", "hash", "user")
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertDataset(ctx, u.ID, model.Dataset{
+		BodyWeights: []model.BodyWeight{{Date: "2026-07-11", Grams: 70000, UpdatedAt: 1}},
+	}))
+	ds, err = st.LoadDataset(ctx, 1)
+	require.NoError(t, err)
+	require.Empty(t, ds.BodyWeights)
+	ds, err = st.LoadDataset(ctx, u.ID)
+	require.NoError(t, err)
+	require.Len(t, ds.BodyWeights, 1)
 }
