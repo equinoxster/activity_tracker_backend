@@ -94,6 +94,17 @@ func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Mov
 			// v3 clients send no uuid; the derived value matches their own backfill.
 			uuid = model.MoveUUIDFromName(m.Name)
 		}
+		// A newer tombstone under either key form keeps the move dead.
+		if skip, err := tombstonedAfter(ctx, q, userID, "move", uuid, m.UpdatedAt); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
+		if skip, err := tombstonedAfter(ctx, q, userID, "move", normalizeNameKey(m.Name), m.UpdatedAt); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
 		// Rename-aware path: a move upsert is keyed by uuid, name is mutable.
 		tag, err := q.Exec(ctx, `
 			UPDATE moves SET
