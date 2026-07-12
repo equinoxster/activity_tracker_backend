@@ -34,6 +34,10 @@ func run() error {
 
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: parseLevel(cfg.LogLevel)})))
 
+	if err := os.MkdirAll(cfg.PhotosDir, 0o755); err != nil {
+		return err
+	}
+
 	// Run migrations before serving.
 	if err := store.Migrate(cfg.DatabaseURL); err != nil {
 		return err
@@ -69,7 +73,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.NewRouter(pg, pg, cfg.StaticDir, cfg.MaxBodyBytes),
+		Handler:           httpapi.NewRouter(pg, pg, pg, cfg.PhotosDir, cfg.StaticDir, cfg.MaxBodyBytes),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,

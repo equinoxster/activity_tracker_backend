@@ -16,6 +16,7 @@ type Config struct {
 	TLSCertFile   string
 	TLSKeyFile    string
 	StaticDir     string
+	PhotosDir     string
 	AdminUsername string
 	AdminPassword string
 }
@@ -37,6 +38,11 @@ func Load() (*Config, error) {
 		maxBody = n
 	}
 
+	photosDir := os.Getenv("PHOTOS_DIR")
+	if photosDir == "" {
+		return nil, errors.New("PHOTOS_DIR is required")
+	}
+
 	certFile := os.Getenv("TLS_CERT_FILE")
 	keyFile := os.Getenv("TLS_KEY_FILE")
 	if (certFile == "") != (keyFile == "") {
@@ -51,6 +57,7 @@ func Load() (*Config, error) {
 		TLSCertFile:   certFile,
 		TLSKeyFile:    keyFile,
 		StaticDir:     os.Getenv("STATIC_DIR"),
+		PhotosDir:     photosDir,
 		AdminUsername: os.Getenv("ADMIN_USERNAME"),
 		AdminPassword: os.Getenv("ADMIN_PASSWORD"),
 	}, nil

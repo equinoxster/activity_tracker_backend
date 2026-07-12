@@ -12,8 +12,8 @@ import (
 // NewRouter builds the full HTTP handler: the /api tree (login + health open,
 // the rest behind bearer auth, /api/admin additionally behind the admin role)
 // and the SPA static fallback for everything else.
-func NewRouter(s store.Store, users UserStore, staticDir string, maxBody int64) http.Handler {
-	h := NewHandlers(s, users, maxBody)
+func NewRouter(s store.Store, users UserStore, photos PhotoStore, photosDir, staticDir string, maxBody int64) http.Handler {
+	h := NewHandlers(s, users, photos, photosDir, maxBody)
 
 	protected := http.NewServeMux()
 	protected.HandleFunc("POST /api/auth/logout", h.Logout)
@@ -21,6 +21,10 @@ func NewRouter(s store.Store, users UserStore, staticDir string, maxBody int64) 
 	protected.HandleFunc("POST /api/workouts", h.PostWorkout)
 	protected.HandleFunc("GET /api/sync", h.GetSync)
 	protected.HandleFunc("POST /api/sync", h.PostSync)
+	protected.HandleFunc("POST /api/photos", h.PostPhoto)
+	protected.HandleFunc("GET /api/photos", h.ListPhotos)
+	protected.HandleFunc("GET /api/photos/{id}", h.GetPhoto)
+	protected.HandleFunc("DELETE /api/photos/{id}", h.DeletePhoto)
 
 	admin := http.NewServeMux()
 	admin.HandleFunc("GET /api/admin/users", h.AdminListUsers)

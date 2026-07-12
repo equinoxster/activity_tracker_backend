@@ -4,6 +4,8 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 
 	"training-calculator-backup/internal/auth"
@@ -158,6 +160,10 @@ func (h *Handlers) AdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	if err := h.users.DeleteUser(r.Context(), id); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
 		return
+	}
+	// Photo rows cascade with the user; the files need explicit cleanup.
+	if h.photosDir != "" {
+		_ = os.RemoveAll(filepath.Join(h.photosDir, strconv.FormatInt(id, 10)))
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

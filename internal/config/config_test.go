@@ -9,8 +9,17 @@ func TestLoad_RequiresDatabaseURL(t *testing.T) {
 	}
 }
 
+func TestLoad_RequiresPhotosDir(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("PHOTOS_DIR", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("expected error when PHOTOS_DIR is missing")
+	}
+}
+
 func TestLoad_Defaults(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("PHOTOS_DIR", "/photos")
 	t.Setenv("PORT", "")
 	t.Setenv("MAX_BODY_BYTES", "")
 	t.Setenv("LOG_LEVEL", "")
@@ -37,6 +46,7 @@ func TestLoad_Defaults(t *testing.T) {
 
 func TestLoad_InvalidMaxBodyBytes(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("PHOTOS_DIR", "/photos")
 	t.Setenv("MAX_BODY_BYTES", "not-a-number")
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error for invalid MAX_BODY_BYTES")
@@ -45,6 +55,7 @@ func TestLoad_InvalidMaxBodyBytes(t *testing.T) {
 
 func TestLoad_TLSPairMustBeComplete(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://x")
+	t.Setenv("PHOTOS_DIR", "/photos")
 	t.Setenv("TLS_CERT_FILE", "/certs/cert.pem")
 	t.Setenv("TLS_KEY_FILE", "")
 	if _, err := Load(); err == nil {

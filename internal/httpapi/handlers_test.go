@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"testing"
 
@@ -61,6 +65,54 @@ func (f *fakeStore) LoadDataset(_ context.Context, userID int64) (model.Dataset,
 }
 
 func (f *fakeStore) Ping(_ context.Context) error { return f.err }
+
+// fakePhotos is an in-memory PhotoStore.
+type fakePhotos struct {
+	nextID int64
+	rows   map[int64]store.Photo
+	owner  map[int64]int64
+}
+
+func newFakePhotos() *fakePhotos {
+	return &fakePhotos{rows: map[int64]store.Photo{}, owner: map[int64]int64{}}
+}
+
+func (f *fakePhotos) CreatePhoto(_ context.Context, userID, takenAt int64, filePath string, sizeBytes int64) (store.Photo, error) {
+	f.nextID++
+	p := store.Photo{ID: f.nextID, TakenAt: takenAt, FilePath: filePath, SizeBytes: sizeBytes}
+	f.rows[p.ID] = p
+	f.owner[p.ID] = userID
+	return p, nil
+}
+
+func (f *fakePhotos) ListPhotos(_ context.Context, userID int64) ([]store.Photo, error) {
+	out := []store.Photo{}
+	for id, p := range f.rows {
+		if f.owner[id] == userID {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TakenAt > out[j].TakenAt })
+	return out, nil
+}
+
+func (f *fakePhotos) GetPhoto(_ context.Context, userID, id int64) (*store.Photo, error) {
+	p, ok := f.rows[id]
+	if !ok || f.owner[id] != userID {
+		return nil, nil
+	}
+	return &p, nil
+}
+
+func (f *fakePhotos) DeletePhoto(_ context.Context, userID, id int64) (*store.Photo, error) {
+	p, ok := f.rows[id]
+	if !ok || f.owner[id] != userID {
+		return nil, nil
+	}
+	delete(f.rows, id)
+	delete(f.owner, id)
+	return &p, nil
+}
 
 // fakeUsers is an in-memory UserStore.
 type fakeUsers struct {
@@ -185,18 +237,22 @@ func (f *fakeUsers) DeleteToken(_ context.Context, tokenHash string) error {
 // --- helpers ---
 
 type testEnv struct {
-	srv   *httptest.Server
-	store *fakeStore
-	users *fakeUsers
+	srv       *httptest.Server
+	store     *fakeStore
+	users     *fakeUsers
+	photos    *fakePhotos
+	photosDir string
 }
 
 func newTestEnv(t *testing.T, staticDir string) *testEnv {
 	t.Helper()
 	fs := newFakeStore()
 	fu := newFakeUsers()
-	srv := httptest.NewServer(NewRouter(fs, fu, staticDir, 1<<20))
+	fp := newFakePhotos()
+	photosDir := t.TempDir()
+	srv := httptest.NewServer(NewRouter(fs, fu, fp, photosDir, staticDir, 1<<20))
 	t.Cleanup(srv.Close)
-	return &testEnv{srv: srv, store: fs, users: fu}
+	return &testEnv{srv: srv, store: fs, users: fu, photos: fp, photosDir: photosDir}
 }
 
 func (e *testEnv) addUser(t *testing.T, username, password, role string) store.User {
@@ -439,4 +495,117 @@ func TestAdmin_GetUserDataReadOnly(t *testing.T) {
 	resp = env.request(t, http.MethodGet, "/api/admin/users/"+strconv.FormatInt(target.ID, 10)+"/sync", athleteToken, "")
 	require.Equal(t, http.StatusForbidden, resp.StatusCode)
 	resp.Body.Close()
+}
+
+func (e *testEnv) uploadPhoto(t *testing.T, token, takenAt, filename string, content []byte) *http.Response {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	if takenAt != "" {
+		require.NoError(t, mw.WriteField("taken_at", takenAt))
+	}
+	fw, err := mw.CreateFormFile("file", filename)
+	require.NoError(t, err)
+	_, err = fw.Write(content)
+	require.NoError(t, err)
+	require.NoError(t, mw.Close())
+	req, err := http.NewRequest(http.MethodPost, e.srv.URL+"/api/photos", &buf)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	return resp
+}
+
+func testJpegBytes(padding int) []byte {
+	b := append([]byte{0xff, 0xd8, 0xff, 0xe0}, make([]byte, padding)...)
+	return append(b, 0xff, 0xd9)
+}
+
+func TestPhotos_UploadListFetchDelete(t *testing.T) {
+	env := newTestEnv(t, "")
+	owner := env.addUser(t, "pia", "pw", "user")
+	token := env.login(t, "pia", "pw")
+	jpeg := testJpegBytes(64)
+
+	resp := env.uploadPhoto(t, token, "1720000000000", "a.jpg", jpeg)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var created store.Photo
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&created))
+	resp.Body.Close()
+	require.Equal(t, int64(1720000000000), created.TakenAt)
+	require.Equal(t, int64(len(jpeg)), created.SizeBytes)
+
+	resp = env.request(t, http.MethodGet, "/api/photos", token, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var listed []store.Photo
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&listed))
+	resp.Body.Close()
+	require.Len(t, listed, 1)
+
+	resp = env.request(t, http.MethodGet, fmt.Sprintf("/api/photos/%d", created.ID), token, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, jpeg, body)
+
+	// Another user sees 404, never 403 — existence itself is private.
+	env.addUser(t, "eve", "pw", "user")
+	eveToken := env.login(t, "eve", "pw")
+	resp = env.request(t, http.MethodGet, fmt.Sprintf("/api/photos/%d", created.ID), eveToken, "")
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	resp.Body.Close()
+	resp = env.request(t, http.MethodDelete, fmt.Sprintf("/api/photos/%d", created.ID), eveToken, "")
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	resp.Body.Close()
+
+	resp = env.request(t, http.MethodDelete, fmt.Sprintf("/api/photos/%d", created.ID), token, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+	entries, err := os.ReadDir(filepath.Join(env.photosDir, strconv.FormatInt(owner.ID, 10)))
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestPhotos_RejectsBadUploads(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.addUser(t, "pia2", "pw", "user")
+	token := env.login(t, "pia2", "pw")
+
+	png := append([]byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, make([]byte, 32)...)
+	resp := env.uploadPhoto(t, token, "1720000000000", "a.png", png)
+	require.Equal(t, http.StatusUnsupportedMediaType, resp.StatusCode)
+	resp.Body.Close()
+
+	resp = env.uploadPhoto(t, token, "", "a.jpg", testJpegBytes(16))
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp.Body.Close()
+
+	resp = env.uploadPhoto(t, token, "1720000000000", "big.jpg", testJpegBytes(12<<20))
+	require.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+	resp.Body.Close()
+}
+
+func TestAdminDeleteUser_RemovesPhotoDir(t *testing.T) {
+	env := newTestEnv(t, "")
+	env.addUser(t, "boss", "pw", "admin")
+	adminToken := env.login(t, "boss", "pw")
+	victim := env.addUser(t, "victim", "pw", "user")
+	victimToken := env.login(t, "victim", "pw")
+
+	resp := env.uploadPhoto(t, victimToken, "1720000000000", "a.jpg", testJpegBytes(16))
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+	dir := filepath.Join(env.photosDir, strconv.FormatInt(victim.ID, 10))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+
+	resp = env.request(t, http.MethodDelete, fmt.Sprintf("/api/admin/users/%d", victim.ID), adminToken, "")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+	_, err = os.Stat(dir)
+	require.True(t, os.IsNotExist(err))
 }

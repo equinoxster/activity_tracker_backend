@@ -21,6 +21,7 @@ services:
       TLS_CERT_FILE: /certs/cert.pem
       TLS_KEY_FILE: /certs/key.pem
       STATIC_DIR: /webapp
+      PHOTOS_DIR: /photos
       # Only required on first boot (empty users table); keep them in .env.
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
@@ -29,9 +30,11 @@ services:
     volumes:
       - ./certs:/certs:ro
       - ./webapp-dist:/webapp:ro
+      - photodata:/photos
     depends_on:
       db:
         condition: service_healthy
 
 volumes:
   pgdata:
+  photodata:

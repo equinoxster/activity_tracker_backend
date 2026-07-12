@@ -60,7 +60,7 @@ func TestContract_PushThenPull(t *testing.T) {
 	defer pool.Close()
 
 	pg := store.New(pool)
-	srv := httptest.NewServer(NewRouter(pg, pg, "", 16<<20))
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20))
 	defer srv.Close()
 	token := createAndLogin(t, pg, srv.URL, "contract1", "pw")
 
@@ -149,7 +149,7 @@ func TestContract_V2LWWAndTombstones(t *testing.T) {
 	defer pool.Close()
 
 	pg := store.New(pool)
-	srv := httptest.NewServer(NewRouter(pg, pg, "", 16<<20))
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20))
 	defer srv.Close()
 	token := createAndLogin(t, pg, srv.URL, "contract2", "pw")
 	otherToken := createAndLogin(t, pg, srv.URL, "bystander", "pw")
