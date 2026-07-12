@@ -292,6 +292,32 @@ func upsertBodyGirths(ctx context.Context, q querier, userID int64, girths []mod
 	return nil
 }
 
+func upsertRunRecords(ctx context.Context, q querier, userID int64, records []model.RunRecord) error {
+	const sql = `
+		INSERT INTO run_records (user_id, distance_km, seconds, run_started_at, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, now())
+		ON CONFLICT (user_id, distance_km) DO UPDATE SET
+			seconds           = EXCLUDED.seconds,
+			run_started_at    = EXCLUDED.run_started_at,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE run_records.client_updated_at < EXCLUDED.client_updated_at`
+	for _, r := range records {
+		if r.DistanceKm <= 0 || r.Seconds <= 0 {
+			continue
+		}
+		if skip, err := tombstonedAfter(ctx, q, userID, "run_record", strconv.Itoa(r.DistanceKm), r.UpdatedAt); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
+		if _, err := q.Exec(ctx, sql, userID, r.DistanceKm, r.Seconds, r.RunStartedAt, r.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // LoadDataset returns all data owned by userID. Slices are always non-nil.
 func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, error) {
 	ds := model.NewEmptyDataset()
@@ -494,6 +520,24 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 		ds.BodyGirths = append(ds.BodyGirths, bg)
 	}
 	if err := bgRows.Err(); err != nil {
+		return ds, err
+	}
+
+	rrRows, err := s.pool.Query(ctx,
+		`SELECT distance_km, seconds, run_started_at, client_updated_at
+		 FROM run_records WHERE user_id = $1 ORDER BY distance_km`, userID)
+	if err != nil {
+		return ds, err
+	}
+	defer rrRows.Close()
+	for rrRows.Next() {
+		var rr model.RunRecord
+		if err := rrRows.Scan(&rr.DistanceKm, &rr.Seconds, &rr.RunStartedAt, &rr.UpdatedAt); err != nil {
+			return ds, err
+		}
+		ds.RunRecords = append(ds.RunRecords, rr)
+	}
+	if err := rrRows.Err(); err != nil {
 		return ds, err
 	}
 
@@ -722,6 +766,9 @@ func (s *PG) UpsertDataset(ctx context.Context, userID int64, ds model.Dataset) 
 		if err := upsertBodyGirths(ctx, q, userID, ds.BodyGirths); err != nil {
 			return err
 		}
+		if err := upsertRunRecords(ctx, q, userID, ds.RunRecords); err != nil {
+			return err
+		}
 		if err := upsertRegimeTemplates(ctx, q, userID, ds.RegimeTemplates); err != nil {
 			return err
 		}
@@ -773,6 +820,8 @@ func applyTombstone(ctx context.Context, q querier, userID int64, t model.Tombst
 		}
 		sql, args = `DELETE FROM blood_pressures WHERE user_id = $1 AND date = $2 AND slot = $3 AND client_updated_at < $4`,
 			[]any{userID, parts[0], parts[1], t.DeletedAt}
+	case "run_record":
+		sql = `DELETE FROM run_records WHERE user_id = $1 AND distance_km = $2::int AND client_updated_at < $3`
 	case "body_girth":
 		parts := strings.SplitN(t.Key, "|", 2)
 		if len(parts) != 2 {

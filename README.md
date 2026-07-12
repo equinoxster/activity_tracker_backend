@@ -132,6 +132,18 @@ the migration SQL — so all devices converge without coordination.
   `move_name`; payloads are opaque jsonb server-side, importers resolve
   `move_uuid` first and fall back to `move_name` for old rows.
 
+### Contract v4.1 (migration `0014_run_records.sql`)
+
+**`run_records`** — best times over canonical distances, computed by the app
+from a run's per-km splits (best k consecutive splits; running only, never
+treadmill), one row per distance:
+
+    "run_records": [{"distance_km": 5, "seconds": 1591, "run_started_at": ..., "updated_at": ...}]
+
+- Key: decimal `distance_km` (tombstone entity `run_record`) — a tombstone
+  appears when a record's source run was deleted and nothing else qualifies.
+  Same strict-LWW rules as every other entity.
+
 ### Photos API (migration `0007_photos.sql`)
 
 Progression photos live OUTSIDE the sync document: JPEG files on the

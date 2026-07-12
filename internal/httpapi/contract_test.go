@@ -618,3 +618,70 @@ func TestContract_MoveUUIDs(t *testing.T) {
 	push(`{"tombstones":[{"entity":"move","key":"face pull","deleted_at":4000}]}`)
 	require.Len(t, pull().Moves, 0)
 }
+
+func TestContract_RunRecords(t *testing.T) {
+	ctx := context.Background()
+	container, err := tcpostgres.Run(ctx, "postgres:16-alpine",
+		tcpostgres.WithDatabase("training"),
+		tcpostgres.WithUsername("test"),
+		tcpostgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
+	)
+	require.NoError(t, err)
+	defer func() { _ = container.Terminate(ctx) }()
+
+	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+	require.NoError(t, store.Migrate(dsn))
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	pg := store.New(pool)
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20, false))
+	defer srv.Close()
+	token := createAndLogin(t, pg, srv.URL, "contract6", "pw")
+
+	push := func(doc string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/sync", strings.NewReader(doc))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		resp.Body.Close()
+	}
+	pull := func() model.Dataset {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/sync", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var ds model.Dataset
+		require.NoError(t, json.Unmarshal(body, &ds))
+		return ds
+	}
+
+	push(`{"run_records":[{"distance_km":5,"seconds":1591,"run_started_at":111,"updated_at":1000},
+	       {"distance_km":1,"seconds":290,"run_started_at":111,"updated_at":1000}]}`)
+	ds := pull()
+	require.Len(t, ds.RunRecords, 2)
+	require.Equal(t, 1, ds.RunRecords[0].DistanceKm)
+	require.Equal(t, 5, ds.RunRecords[1].DistanceKm)
+	require.Equal(t, 1591, ds.RunRecords[1].Seconds)
+
+	// LWW: stale loses, newer wins.
+	push(`{"run_records":[{"distance_km":5,"seconds":1500,"run_started_at":222,"updated_at":500}]}`)
+	require.Equal(t, 1591, pull().RunRecords[1].Seconds)
+	push(`{"run_records":[{"distance_km":5,"seconds":1480,"run_started_at":333,"updated_at":2000}]}`)
+	require.Equal(t, 1480, pull().RunRecords[1].Seconds)
+
+	// Tombstone (record recomputed away) deletes; stale re-push stays dead.
+	push(`{"tombstones":[{"entity":"run_record","key":"5","deleted_at":3000}]}`)
+	require.Len(t, pull().RunRecords, 1)
+	push(`{"run_records":[{"distance_km":5,"seconds":1480,"run_started_at":333,"updated_at":2500}]}`)
+	require.Len(t, pull().RunRecords, 1)
+}

@@ -149,6 +149,14 @@ type BodyWeight struct {
 	UpdatedAt int64  `json:"updated_at"`
 }
 
+// RunRecord is the best time over a canonical distance (km), owned per user.
+type RunRecord struct {
+	DistanceKm   int   `json:"distance_km"`
+	Seconds      int   `json:"seconds"`
+	RunStartedAt int64 `json:"run_started_at"`
+	UpdatedAt    int64 `json:"updated_at"`
+}
+
 // BodyGirth is one circumference reading in millimetres, keyed by (date, kind).
 // Kind: "waist" | "chest".
 type BodyGirth struct {
@@ -185,6 +193,7 @@ type Dataset struct {
 	Profile          *Profile          `json:"profile,omitempty"`
 	BloodPressures   []BloodPressure   `json:"blood_pressures"`
 	BodyGirths       []BodyGirth       `json:"body_girths"`
+	RunRecords       []RunRecord       `json:"run_records"`
 	RegimeTemplates  []RegimeDocument  `json:"regime_templates"`
 	ActiveRegime     *RegimeDocument   `json:"active_regime"`
 	Tombstones       []Tombstone       `json:"tombstones"`
@@ -203,6 +212,7 @@ func NewEmptyDataset() Dataset {
 		BodyWeights:      []BodyWeight{},
 		BloodPressures:   []BloodPressure{},
 		BodyGirths:       []BodyGirth{},
+		RunRecords:       []RunRecord{},
 		RegimeTemplates:  []RegimeDocument{},
 		Tombstones:       []Tombstone{},
 	}
