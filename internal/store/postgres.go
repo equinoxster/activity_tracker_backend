@@ -4,6 +4,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +14,9 @@ import (
 
 	"training-calculator-backup/internal/model"
 )
+
+// normalizeNameKey produces the tombstone key for name-keyed entities.
+func normalizeNameKey(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 // PG is the PostgreSQL-backed Store.
 type PG struct {
@@ -47,15 +52,19 @@ func (s *PG) UpsertMoves(ctx context.Context, moves []model.Move) error {
 
 func upsertMoves(ctx context.Context, q querier, moves []model.Move) error {
 	const sql = `
-		INSERT INTO moves (name, movement_height, movement_group, weight_note, is_enabled, laterality, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, now())
+		INSERT INTO moves (name, movement_height, movement_group, weight_note, is_enabled,
+		                   laterality, tracking_mode, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
 		ON CONFLICT (name) DO UPDATE SET
-			movement_height = EXCLUDED.movement_height,
-			movement_group  = EXCLUDED.movement_group,
-			weight_note     = EXCLUDED.weight_note,
-			is_enabled      = EXCLUDED.is_enabled,
-			laterality      = EXCLUDED.laterality,
-			updated_at      = now()`
+			movement_height   = EXCLUDED.movement_height,
+			movement_group    = EXCLUDED.movement_group,
+			weight_note       = EXCLUDED.weight_note,
+			is_enabled        = EXCLUDED.is_enabled,
+			laterality        = EXCLUDED.laterality,
+			tracking_mode     = EXCLUDED.tracking_mode,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE moves.client_updated_at < EXCLUDED.client_updated_at`
 	for _, m := range moves {
 		if strings.TrimSpace(m.Name) == "" {
 			continue
@@ -64,11 +73,31 @@ func upsertMoves(ctx context.Context, q querier, moves []model.Move) error {
 		if laterality == "" {
 			laterality = "BILATERAL"
 		}
-		if _, err := q.Exec(ctx, sql, m.Name, m.MovementHeight, m.MovementGroup, m.WeightNote, m.IsEnabled, laterality); err != nil {
+		trackingMode := m.TrackingMode
+		if trackingMode == "" {
+			trackingMode = "WEIGHT"
+		}
+		if skip, err := tombstonedAfter(ctx, q, "move", normalizeNameKey(m.Name), m.UpdatedAt); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
+		if _, err := q.Exec(ctx, sql, m.Name, m.MovementHeight, m.MovementGroup, m.WeightNote,
+			m.IsEnabled, laterality, trackingMode, m.UpdatedAt); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// tombstonedAfter reports whether a tombstone strictly newer than updatedAt
+// exists — such items stay deleted (deletes propagate, newer edits resurrect).
+func tombstonedAfter(ctx context.Context, q querier, entity, key string, updatedAt int64) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM tombstones WHERE entity = $1 AND key = $2 AND deleted_at > $3)`,
+		entity, key, updatedAt).Scan(&exists)
+	return exists, err
 }
 
 // LoadDataset returns all stored data. Slices are always non-nil.
@@ -76,14 +105,17 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	ds := model.NewEmptyDataset()
 
 	rows, err := s.pool.Query(ctx,
-		`SELECT name, movement_height, movement_group, weight_note, is_enabled, laterality FROM moves ORDER BY name`)
+		`SELECT name, movement_height, movement_group, weight_note, is_enabled, laterality,
+		        tracking_mode, client_updated_at
+		 FROM moves ORDER BY name`)
 	if err != nil {
 		return ds, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var m model.Move
-		if err := rows.Scan(&m.Name, &m.MovementHeight, &m.MovementGroup, &m.WeightNote, &m.IsEnabled, &m.Laterality); err != nil {
+		if err := rows.Scan(&m.Name, &m.MovementHeight, &m.MovementGroup, &m.WeightNote, &m.IsEnabled,
+			&m.Laterality, &m.TrackingMode, &m.UpdatedAt); err != nil {
 			return ds, err
 		}
 		ds.Moves = append(ds.Moves, m)
@@ -93,7 +125,7 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	}
 
 	wRows, err := s.pool.Query(ctx,
-		`SELECT started_at, ended_at, duration_seconds, entries FROM workouts ORDER BY started_at`)
+		`SELECT started_at, ended_at, duration_seconds, entries, client_updated_at FROM workouts ORDER BY started_at`)
 	if err != nil {
 		return ds, err
 	}
@@ -101,7 +133,7 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	for wRows.Next() {
 		var w model.Workout
 		var entries []byte
-		if err := wRows.Scan(&w.StartedAt, &w.EndedAt, &w.DurationSeconds, &entries); err != nil {
+		if err := wRows.Scan(&w.StartedAt, &w.EndedAt, &w.DurationSeconds, &entries, &w.UpdatedAt); err != nil {
 			return ds, err
 		}
 		if err := json.Unmarshal(entries, &w.Entries); err != nil {
@@ -115,7 +147,8 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 
 	hwRows, err := s.pool.Query(ctx,
 		`SELECT started_at, ended_at, duration_seconds, warmup_seconds, cooldown_seconds,
-		        round_count, total_activity_seconds, total_rest_seconds, template_name, phases
+		        round_count, total_activity_seconds, total_rest_seconds, template_name, phases,
+		        client_updated_at
 		 FROM hiit_workouts ORDER BY started_at`)
 	if err != nil {
 		return ds, err
@@ -125,7 +158,7 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 		var w model.HiitWorkout
 		var phases []byte
 		if err := hwRows.Scan(&w.StartedAt, &w.EndedAt, &w.DurationSeconds, &w.WarmupSeconds, &w.CooldownSeconds,
-			&w.RoundCount, &w.TotalActivitySeconds, &w.TotalRestSeconds, &w.TemplateName, &phases); err != nil {
+			&w.RoundCount, &w.TotalActivitySeconds, &w.TotalRestSeconds, &w.TemplateName, &phases, &w.UpdatedAt); err != nil {
 			return ds, err
 		}
 		if err := json.Unmarshal(phases, &w.Phases); err != nil {
@@ -138,7 +171,7 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	}
 
 	tRows, err := s.pool.Query(ctx,
-		`SELECT name, created_at, entries FROM workout_templates ORDER BY name`)
+		`SELECT name, created_at, entries, client_updated_at FROM workout_templates ORDER BY name`)
 	if err != nil {
 		return ds, err
 	}
@@ -146,7 +179,7 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	for tRows.Next() {
 		var t model.WorkoutTemplate
 		var entries []byte
-		if err := tRows.Scan(&t.Name, &t.CreatedAt, &entries); err != nil {
+		if err := tRows.Scan(&t.Name, &t.CreatedAt, &entries, &t.UpdatedAt); err != nil {
 			return ds, err
 		}
 		if err := json.Unmarshal(entries, &t.Entries); err != nil {
@@ -159,7 +192,7 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	}
 
 	htRows, err := s.pool.Query(ctx,
-		`SELECT name, warmup_seconds, cooldown_seconds, created_at, rounds FROM hiit_templates ORDER BY name`)
+		`SELECT name, warmup_seconds, cooldown_seconds, created_at, rounds, client_updated_at FROM hiit_templates ORDER BY name`)
 	if err != nil {
 		return ds, err
 	}
@@ -167,7 +200,7 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 	for htRows.Next() {
 		var t model.HiitTemplate
 		var rounds []byte
-		if err := htRows.Scan(&t.Name, &t.WarmupSeconds, &t.CooldownSeconds, &t.CreatedAt, &rounds); err != nil {
+		if err := htRows.Scan(&t.Name, &t.WarmupSeconds, &t.CooldownSeconds, &t.CreatedAt, &rounds, &t.UpdatedAt); err != nil {
 			return ds, err
 		}
 		if err := json.Unmarshal(rounds, &t.Rounds); err != nil {
@@ -176,6 +209,49 @@ func (s *PG) LoadDataset(ctx context.Context) (model.Dataset, error) {
 		ds.HiitTemplates = append(ds.HiitTemplates, t)
 	}
 	if err := htRows.Err(); err != nil {
+		return ds, err
+	}
+
+	rtRows, err := s.pool.Query(ctx, `SELECT payload FROM regime_templates ORDER BY name`)
+	if err != nil {
+		return ds, err
+	}
+	defer rtRows.Close()
+	for rtRows.Next() {
+		var payload []byte
+		if err := rtRows.Scan(&payload); err != nil {
+			return ds, err
+		}
+		ds.RegimeTemplates = append(ds.RegimeTemplates, model.RegimeDocument{Raw: payload})
+	}
+	if err := rtRows.Err(); err != nil {
+		return ds, err
+	}
+
+	var activePayload []byte
+	err = s.pool.QueryRow(ctx, `SELECT payload FROM active_regime WHERE id = 1`).Scan(&activePayload)
+	switch {
+	case err == nil:
+		ds.ActiveRegime = &model.RegimeDocument{Raw: activePayload}
+	case errors.Is(err, pgx.ErrNoRows):
+		// no active regime
+	default:
+		return ds, err
+	}
+
+	tsRows, err := s.pool.Query(ctx, `SELECT entity, key, deleted_at FROM tombstones ORDER BY entity, key`)
+	if err != nil {
+		return ds, err
+	}
+	defer tsRows.Close()
+	for tsRows.Next() {
+		var t model.Tombstone
+		if err := tsRows.Scan(&t.Entity, &t.Key, &t.DeletedAt); err != nil {
+			return ds, err
+		}
+		ds.Tombstones = append(ds.Tombstones, t)
+	}
+	if err := tsRows.Err(); err != nil {
 		return ds, err
 	}
 	return ds, nil
@@ -193,15 +269,22 @@ func upsertWorkout(ctx context.Context, q querier, w model.Workout) error {
 	if err != nil {
 		return err
 	}
+	if skip, err := tombstonedAfter(ctx, q, "workout", strconv.FormatInt(w.StartedAt, 10), w.UpdatedAt); err != nil {
+		return err
+	} else if skip {
+		return nil
+	}
 	const sql = `
-		INSERT INTO workouts (started_at, ended_at, duration_seconds, entries, updated_at)
-		VALUES ($1, $2, $3, $4, now())
+		INSERT INTO workouts (started_at, ended_at, duration_seconds, entries, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, now())
 		ON CONFLICT (started_at) DO UPDATE SET
-			ended_at         = EXCLUDED.ended_at,
-			duration_seconds = EXCLUDED.duration_seconds,
-			entries          = EXCLUDED.entries,
-			updated_at       = now()`
-	_, err = q.Exec(ctx, sql, w.StartedAt, w.EndedAt, w.DurationSeconds, entries)
+			ended_at          = EXCLUDED.ended_at,
+			duration_seconds  = EXCLUDED.duration_seconds,
+			entries           = EXCLUDED.entries,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE workouts.client_updated_at < EXCLUDED.client_updated_at`
+	_, err = q.Exec(ctx, sql, w.StartedAt, w.EndedAt, w.DurationSeconds, entries, w.UpdatedAt)
 	return err
 }
 
@@ -214,11 +297,17 @@ func upsertHiitWorkout(ctx context.Context, q querier, w model.HiitWorkout) erro
 	if err != nil {
 		return err
 	}
+	if skip, err := tombstonedAfter(ctx, q, "hiit_workout", strconv.FormatInt(w.StartedAt, 10), w.UpdatedAt); err != nil {
+		return err
+	} else if skip {
+		return nil
+	}
 	const sql = `
 		INSERT INTO hiit_workouts (
 			started_at, ended_at, duration_seconds, warmup_seconds, cooldown_seconds,
-			round_count, total_activity_seconds, total_rest_seconds, template_name, phases, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now())
+			round_count, total_activity_seconds, total_rest_seconds, template_name, phases,
+			client_updated_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now())
 		ON CONFLICT (started_at) DO UPDATE SET
 			ended_at               = EXCLUDED.ended_at,
 			duration_seconds       = EXCLUDED.duration_seconds,
@@ -229,30 +318,39 @@ func upsertHiitWorkout(ctx context.Context, q querier, w model.HiitWorkout) erro
 			total_rest_seconds     = EXCLUDED.total_rest_seconds,
 			template_name          = EXCLUDED.template_name,
 			phases                 = EXCLUDED.phases,
-			updated_at             = now()`
+			client_updated_at      = EXCLUDED.client_updated_at,
+			updated_at             = now()
+		WHERE hiit_workouts.client_updated_at < EXCLUDED.client_updated_at`
 	_, err = q.Exec(ctx, sql,
 		w.StartedAt, w.EndedAt, w.DurationSeconds, w.WarmupSeconds, w.CooldownSeconds,
-		w.RoundCount, w.TotalActivitySeconds, w.TotalRestSeconds, w.TemplateName, phases)
+		w.RoundCount, w.TotalActivitySeconds, w.TotalRestSeconds, w.TemplateName, phases, w.UpdatedAt)
 	return err
 }
 
 func (s *PG) upsertWorkoutTemplates(ctx context.Context, q querier, ts []model.WorkoutTemplate) error {
 	const sql = `
-		INSERT INTO workout_templates (name, created_at, entries, updated_at)
-		VALUES ($1, $2, $3, now())
+		INSERT INTO workout_templates (name, created_at, entries, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, now())
 		ON CONFLICT (name) DO UPDATE SET
-			created_at = EXCLUDED.created_at,
-			entries    = EXCLUDED.entries,
-			updated_at = now()`
+			created_at        = EXCLUDED.created_at,
+			entries           = EXCLUDED.entries,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE workout_templates.client_updated_at < EXCLUDED.client_updated_at`
 	for _, t := range ts {
 		if strings.TrimSpace(t.Name) == "" {
+			continue
+		}
+		if skip, err := tombstonedAfter(ctx, q, "workout_template", normalizeNameKey(t.Name), t.UpdatedAt); err != nil {
+			return err
+		} else if skip {
 			continue
 		}
 		entries, err := jsonBytes(t.Entries)
 		if err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, sql, t.Name, t.CreatedAt, entries); err != nil {
+		if _, err := q.Exec(ctx, sql, t.Name, t.CreatedAt, entries, t.UpdatedAt); err != nil {
 			return err
 		}
 	}
@@ -261,23 +359,30 @@ func (s *PG) upsertWorkoutTemplates(ctx context.Context, q querier, ts []model.W
 
 func (s *PG) upsertHiitTemplates(ctx context.Context, q querier, ts []model.HiitTemplate) error {
 	const sql = `
-		INSERT INTO hiit_templates (name, warmup_seconds, cooldown_seconds, created_at, rounds, updated_at)
-		VALUES ($1, $2, $3, $4, $5, now())
+		INSERT INTO hiit_templates (name, warmup_seconds, cooldown_seconds, created_at, rounds, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, now())
 		ON CONFLICT (name) DO UPDATE SET
-			warmup_seconds   = EXCLUDED.warmup_seconds,
-			cooldown_seconds = EXCLUDED.cooldown_seconds,
-			created_at       = EXCLUDED.created_at,
-			rounds           = EXCLUDED.rounds,
-			updated_at       = now()`
+			warmup_seconds    = EXCLUDED.warmup_seconds,
+			cooldown_seconds  = EXCLUDED.cooldown_seconds,
+			created_at        = EXCLUDED.created_at,
+			rounds            = EXCLUDED.rounds,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE hiit_templates.client_updated_at < EXCLUDED.client_updated_at`
 	for _, t := range ts {
 		if strings.TrimSpace(t.Name) == "" {
+			continue
+		}
+		if skip, err := tombstonedAfter(ctx, q, "hiit_template", normalizeNameKey(t.Name), t.UpdatedAt); err != nil {
+			return err
+		} else if skip {
 			continue
 		}
 		rounds, err := jsonBytes(t.Rounds)
 		if err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, sql, t.Name, t.WarmupSeconds, t.CooldownSeconds, t.CreatedAt, rounds); err != nil {
+		if _, err := q.Exec(ctx, sql, t.Name, t.WarmupSeconds, t.CooldownSeconds, t.CreatedAt, rounds, t.UpdatedAt); err != nil {
 			return err
 		}
 	}

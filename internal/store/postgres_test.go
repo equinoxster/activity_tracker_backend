@@ -58,7 +58,8 @@ func TestMain(m *testing.M) {
 func resetDB(t *testing.T) {
 	t.Helper()
 	_, err := testPool.Exec(context.Background(),
-		`TRUNCATE moves, workouts, hiit_workouts, workout_templates, hiit_templates`)
+		`TRUNCATE moves, workouts, hiit_workouts, workout_templates, hiit_templates,
+		         regime_templates, active_regime, tombstones`)
 	require.NoError(t, err)
 }
 
@@ -79,14 +80,15 @@ func TestUpsertMoves_InsertsAndUpdates(t *testing.T) {
 	st := New(testPool)
 
 	err := st.UpsertMoves(ctx, []model.Move{
-		{Name: "Push Up", MovementHeight: "UPPER", MovementGroup: "PUSH", WeightNote: "BW", IsEnabled: true},
+		{Name: "Push Up", MovementHeight: "UPPER", MovementGroup: "PUSH", WeightNote: "BW", IsEnabled: true, UpdatedAt: 1},
 		{Name: "", IsEnabled: true}, // blank name -> skipped
 	})
 	require.NoError(t, err)
 
-	// Re-upsert same name (case-insensitive) with changed fields -> one row, updated.
+	// Re-upsert same name (case-insensitive) with changed fields and a newer
+	// timestamp -> one row, updated (LWW requires strictly newer).
 	err = st.UpsertMoves(ctx, []model.Move{
-		{Name: "push up", MovementHeight: "LOWER", MovementGroup: "LEGS", WeightNote: "x", IsEnabled: false},
+		{Name: "push up", MovementHeight: "LOWER", MovementGroup: "LEGS", WeightNote: "x", IsEnabled: false, UpdatedAt: 2},
 	})
 	require.NoError(t, err)
 
@@ -126,6 +128,7 @@ func TestUpsertWorkout_Idempotent(t *testing.T) {
 	require.NoError(t, st.UpsertWorkout(ctx, w))
 
 	w.DurationSeconds = 999 // same started_at -> update, not duplicate
+	w.UpdatedAt = 1         // LWW: the edit must be strictly newer to apply
 	require.NoError(t, st.UpsertWorkout(ctx, w))
 
 	ds, err := st.LoadDataset(ctx)
@@ -210,4 +213,82 @@ func TestUpsertDataset_AllCollections(t *testing.T) {
 	require.Len(t, got.HiitTemplates, 1)
 	require.Len(t, got.Workouts, 1)
 	require.Len(t, got.HiitWorkouts, 1)
+}
+
+func TestLWW_NewerMoveWins_OlderIgnored(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	s := New(testPool)
+
+	require.NoError(t, s.UpsertMoves(ctx, []model.Move{{Name: "Squat", WeightNote: "v1", UpdatedAt: 100}}))
+	// Newer wins.
+	require.NoError(t, s.UpsertMoves(ctx, []model.Move{{Name: "Squat", WeightNote: "v2", UpdatedAt: 200}}))
+	ds, err := s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, ds.Moves, 1)
+	require.Equal(t, "v2", ds.Moves[0].WeightNote)
+	require.Equal(t, int64(200), ds.Moves[0].UpdatedAt)
+	// Older ignored.
+	require.NoError(t, s.UpsertMoves(ctx, []model.Move{{Name: "Squat", WeightNote: "stale", UpdatedAt: 150}}))
+	ds, err = s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "v2", ds.Moves[0].WeightNote)
+	// Equal ignored (stored wins ties).
+	require.NoError(t, s.UpsertMoves(ctx, []model.Move{{Name: "Squat", WeightNote: "tie", UpdatedAt: 200}}))
+	ds, err = s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "v2", ds.Moves[0].WeightNote)
+}
+
+func TestLWW_WorkoutEditReplacesEntries(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	s := New(testPool)
+
+	w := model.Workout{StartedAt: 1000, EndedAt: 2000, DurationSeconds: 1,
+		Entries:   []model.WorkoutEntry{{MoveName: "Squat", MoveIdx: 1, SetNo: 1, Reps: 5, Weight: 100}},
+		UpdatedAt: 100}
+	require.NoError(t, s.UpsertWorkout(ctx, w))
+
+	w.Entries[0].Reps = 8
+	w.UpdatedAt = 200
+	require.NoError(t, s.UpsertWorkout(ctx, w))
+
+	ds, err := s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Len(t, ds.Workouts, 1)
+	require.Equal(t, 8, ds.Workouts[0].Entries[0].Reps)
+	require.Equal(t, int64(200), ds.Workouts[0].UpdatedAt)
+}
+
+func TestMoves_TrackingModeAndDurationSecondsPersist(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	s := New(testPool)
+
+	require.NoError(t, s.UpsertMoves(ctx, []model.Move{{Name: "Plank", TrackingMode: "TIME", UpdatedAt: 1}}))
+	require.NoError(t, s.UpsertWorkout(ctx, model.Workout{StartedAt: 1, UpdatedAt: 1,
+		Entries: []model.WorkoutEntry{{MoveName: "Plank", MoveIdx: 1, SetNo: 1, DurationSeconds: 60}}}))
+
+	ds, err := s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "TIME", ds.Moves[0].TrackingMode)
+	require.Equal(t, 60, ds.Workouts[0].Entries[0].DurationSeconds)
+}
+
+func TestV1Payload_InsertsButNeverOverwrites(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	s := New(testPool)
+
+	// v1 client: updated_at absent -> 0. First write inserts.
+	require.NoError(t, s.UpsertMoves(ctx, []model.Move{{Name: "Row", WeightNote: "first"}}))
+	ds, err := s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "first", ds.Moves[0].WeightNote)
+	// Second v1 write (also 0) does not overwrite: LWW requires strictly newer.
+	require.NoError(t, s.UpsertMoves(ctx, []model.Move{{Name: "Row", WeightNote: "second"}}))
+	ds, err = s.LoadDataset(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "first", ds.Moves[0].WeightNote)
 }
