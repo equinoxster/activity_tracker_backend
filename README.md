@@ -55,6 +55,19 @@ when `TLS_CERT_FILE`/`TLS_KEY_FILE` are set and hosts the webapp build from
 `STATIC_DIR` with SPA fallback. First boot seeds an admin from
 `ADMIN_USERNAME`/`ADMIN_PASSWORD`.
 
+### Contract v3.1 (migration `0005_body_weights.sql`)
+
+Adds the `body_weights` array to the sync document — body-weight log entries,
+always stored in grams, one per calendar date:
+
+    "body_weights": [{"date": "2026-07-12", "grams": 84600, "updated_at": 1770000000000}]
+
+- Key: the `date` string (`YYYY-MM-DD`, device-local), used verbatim as the
+  tombstone key for entity `body_weight`. Same strict-LWW rules as every
+  other entity.
+- Additive: v3 clients that never send the array are unaffected — a missing
+  array is treated as empty and never deletes anything (only tombstones do).
+
 Operations (deploy, certificates, backup, reset, troubleshooting): see `RUNBOOK.md`.
 
 ## Run

@@ -77,7 +77,8 @@ func TestContract_PushThenPull(t *testing.T) {
 	     "warmup_seconds":30,"cooldown_seconds":60,"round_count":1,"total_activity_seconds":30,"total_rest_seconds":15,
 	     "template_name":"Morning HIIT",
 	     "phases":[{"phase_index":1,"phase_type":"WARMUP","duration_seconds":30},
-	               {"phase_index":2,"phase_type":"WORK","round_index":1,"move_name":"Push Up","duration_seconds":30}]}]
+	               {"phase_index":2,"phase_type":"WORK","round_index":1,"move_name":"Push Up","duration_seconds":30}]}],
+	  "body_weights":[{"date":"2026-07-10","grams":84600,"updated_at":1717000000000}]
 	}`
 
 	// POST /api/sync
@@ -110,6 +111,10 @@ func TestContract_PushThenPull(t *testing.T) {
 	require.Len(t, got.HiitWorkouts, 1)
 	require.Nil(t, got.HiitWorkouts[0].Phases[0].RoundIndex)  // warmup
 	require.NotNil(t, got.HiitWorkouts[0].Phases[1].MoveName) // work
+	require.Len(t, got.BodyWeights, 1)
+	require.Equal(t, "2026-07-10", got.BodyWeights[0].Date)
+	require.Equal(t, int64(84600), got.BodyWeights[0].Grams)
+	require.Equal(t, int64(1717000000000), got.BodyWeights[0].UpdatedAt)
 	// /sync output must not carry a per-workout type field.
 	require.NotContains(t, string(body), `"type"`)
 }
