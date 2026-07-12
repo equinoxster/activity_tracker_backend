@@ -170,6 +170,50 @@ func upsertBodyWeights(ctx context.Context, q querier, userID int64, weights []m
 	return nil
 }
 
+func upsertProfile(ctx context.Context, q querier, userID int64, p *model.Profile) error {
+	if p == nil {
+		return nil
+	}
+	_, err := q.Exec(ctx, `
+		INSERT INTO user_profiles (user_id, height_cm, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, now())
+		ON CONFLICT (user_id) DO UPDATE SET
+			height_cm         = EXCLUDED.height_cm,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE user_profiles.client_updated_at < EXCLUDED.client_updated_at`,
+		userID, p.HeightCm, p.UpdatedAt)
+	return err
+}
+
+func upsertBloodPressures(ctx context.Context, q querier, userID int64, readings []model.BloodPressure) error {
+	const sql = `
+		INSERT INTO blood_pressures (user_id, date, slot, systolic, diastolic, pulse, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+		ON CONFLICT (user_id, date, slot) DO UPDATE SET
+			systolic          = EXCLUDED.systolic,
+			diastolic         = EXCLUDED.diastolic,
+			pulse             = EXCLUDED.pulse,
+			client_updated_at = EXCLUDED.client_updated_at,
+			updated_at        = now()
+		WHERE blood_pressures.client_updated_at < EXCLUDED.client_updated_at`
+	for _, r := range readings {
+		if strings.TrimSpace(r.Date) == "" || (r.Slot != "morning" && r.Slot != "evening") ||
+			r.Systolic <= 0 || r.Diastolic <= 0 {
+			continue
+		}
+		if skip, err := tombstonedAfter(ctx, q, userID, "blood_pressure", r.Date+"|"+r.Slot, r.UpdatedAt); err != nil {
+			return err
+		} else if skip {
+			continue
+		}
+		if _, err := q.Exec(ctx, sql, userID, r.Date, r.Slot, r.Systolic, r.Diastolic, r.Pulse, r.UpdatedAt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // LoadDataset returns all data owned by userID. Slices are always non-nil.
 func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, error) {
 	ds := model.NewEmptyDataset()
@@ -322,6 +366,38 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 		ds.BodyWeights = append(ds.BodyWeights, bw)
 	}
 	if err := bwRows.Err(); err != nil {
+		return ds, err
+	}
+
+	var profile model.Profile
+	err = s.pool.QueryRow(ctx,
+		`SELECT height_cm, client_updated_at FROM user_profiles WHERE user_id = $1`, userID).
+		Scan(&profile.HeightCm, &profile.UpdatedAt)
+	switch {
+	case err == nil:
+		ds.Profile = &profile
+	case errors.Is(err, pgx.ErrNoRows):
+		// no profile yet
+	default:
+		return ds, err
+	}
+
+	bpRows, err := s.pool.Query(ctx,
+		`SELECT date, slot, systolic, diastolic, pulse, client_updated_at
+		 FROM blood_pressures WHERE user_id = $1
+		 ORDER BY date, CASE slot WHEN 'morning' THEN 0 ELSE 1 END`, userID)
+	if err != nil {
+		return ds, err
+	}
+	defer bpRows.Close()
+	for bpRows.Next() {
+		var bp model.BloodPressure
+		if err := bpRows.Scan(&bp.Date, &bp.Slot, &bp.Systolic, &bp.Diastolic, &bp.Pulse, &bp.UpdatedAt); err != nil {
+			return ds, err
+		}
+		ds.BloodPressures = append(ds.BloodPressures, bp)
+	}
+	if err := bpRows.Err(); err != nil {
 		return ds, err
 	}
 
@@ -541,6 +617,12 @@ func (s *PG) UpsertDataset(ctx context.Context, userID int64, ds model.Dataset) 
 		if err := upsertBodyWeights(ctx, q, userID, ds.BodyWeights); err != nil {
 			return err
 		}
+		if err := upsertProfile(ctx, q, userID, ds.Profile); err != nil {
+			return err
+		}
+		if err := upsertBloodPressures(ctx, q, userID, ds.BloodPressures); err != nil {
+			return err
+		}
 		if err := upsertRegimeTemplates(ctx, q, userID, ds.RegimeTemplates); err != nil {
 			return err
 		}
@@ -580,6 +662,13 @@ func applyTombstone(ctx context.Context, q querier, userID int64, t model.Tombst
 		sql = `DELETE FROM regime_templates WHERE user_id = $1 AND name = $2 AND client_updated_at < $3`
 	case "body_weight":
 		sql = `DELETE FROM body_weights WHERE user_id = $1 AND date = $2 AND client_updated_at < $3`
+	case "blood_pressure":
+		parts := strings.SplitN(t.Key, "|", 2)
+		if len(parts) != 2 {
+			return nil
+		}
+		sql, args = `DELETE FROM blood_pressures WHERE user_id = $1 AND date = $2 AND slot = $3 AND client_updated_at < $4`,
+			[]any{userID, parts[0], parts[1], t.DeletedAt}
 	case "run_workout":
 		started, err := strconv.ParseInt(t.Key, 10, 64)
 		if err != nil {

@@ -250,3 +250,111 @@ func TestContract_V2LWWAndTombstones(t *testing.T) {
 	require.Empty(t, otherDs.Tombstones)
 	require.Nil(t, otherDs.ActiveRegime)
 }
+
+func TestContract_ProfileAndBloodPressures(t *testing.T) {
+	ctx := context.Background()
+	container, err := tcpostgres.Run(ctx, "postgres:16-alpine",
+		tcpostgres.WithDatabase("training"),
+		tcpostgres.WithUsername("test"),
+		tcpostgres.WithPassword("test"),
+		testcontainers.WithWaitStrategy(
+			wait.ForLog("database system is ready to accept connections").
+				WithOccurrence(2).WithStartupTimeout(60*time.Second)),
+	)
+	require.NoError(t, err)
+	defer func() { _ = container.Terminate(ctx) }()
+
+	dsn, err := container.ConnectionString(ctx, "sslmode=disable")
+	require.NoError(t, err)
+	require.NoError(t, store.Migrate(dsn))
+
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	pg := store.New(pool)
+	srv := httptest.NewServer(NewRouter(pg, pg, pg, t.TempDir(), "", 16<<20))
+	defer srv.Close()
+	token := createAndLogin(t, pg, srv.URL, "contract3", "pw")
+
+	push := func(doc string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/sync", strings.NewReader(doc))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		resp.Body.Close()
+	}
+	pull := func() model.Dataset {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/sync", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var ds model.Dataset
+		require.NoError(t, json.Unmarshal(body, &ds))
+		return ds
+	}
+
+	// Round-trip: profile + one reading.
+	push(`{"profile":{"height_cm":178,"updated_at":1000},
+	       "blood_pressures":[{"date":"2026-07-12","slot":"morning","systolic":128,"diastolic":82,"pulse":65,"updated_at":1000}]}`)
+	ds := pull()
+	require.NotNil(t, ds.Profile)
+	require.NotNil(t, ds.Profile.HeightCm)
+	require.Equal(t, 178, *ds.Profile.HeightCm)
+	require.Equal(t, int64(1000), ds.Profile.UpdatedAt)
+	require.Len(t, ds.BloodPressures, 1)
+	require.Equal(t, "morning", ds.BloodPressures[0].Slot)
+	require.Equal(t, 128, ds.BloodPressures[0].Systolic)
+	require.Equal(t, 82, ds.BloodPressures[0].Diastolic)
+	require.NotNil(t, ds.BloodPressures[0].Pulse)
+	require.Equal(t, 65, *ds.BloodPressures[0].Pulse)
+
+	// LWW: older profile loses, newer wins; older BP loses, newer (null pulse) wins.
+	push(`{"profile":{"height_cm":180,"updated_at":500},
+	       "blood_pressures":[{"date":"2026-07-12","slot":"morning","systolic":120,"diastolic":80,"pulse":60,"updated_at":500}]}`)
+	ds = pull()
+	require.Equal(t, 178, *ds.Profile.HeightCm)
+	require.Equal(t, 128, ds.BloodPressures[0].Systolic)
+
+	push(`{"profile":{"height_cm":180,"updated_at":2000},
+	       "blood_pressures":[{"date":"2026-07-12","slot":"morning","systolic":130,"diastolic":85,"pulse":null,"updated_at":2000}]}`)
+	ds = pull()
+	require.Equal(t, 180, *ds.Profile.HeightCm)
+	require.Equal(t, 130, ds.BloodPressures[0].Systolic)
+	require.Nil(t, ds.BloodPressures[0].Pulse)
+
+	// Null height with a newer stamp clears the value but keeps LWW winning.
+	push(`{"profile":{"height_cm":null,"updated_at":3000}}`)
+	ds = pull()
+	require.NotNil(t, ds.Profile)
+	require.Nil(t, ds.Profile.HeightCm)
+	require.Equal(t, int64(3000), ds.Profile.UpdatedAt)
+
+	// Evening slot coexists; ordering is morning before evening per date.
+	push(`{"blood_pressures":[{"date":"2026-07-12","slot":"evening","systolic":125,"diastolic":81,"pulse":70,"updated_at":2100}]}`)
+	ds = pull()
+	require.Len(t, ds.BloodPressures, 2)
+	require.Equal(t, "morning", ds.BloodPressures[0].Slot)
+	require.Equal(t, "evening", ds.BloodPressures[1].Slot)
+
+	// Tombstone deletes the morning reading; a stale re-upload stays dead; a newer one resurrects.
+	push(`{"tombstones":[{"entity":"blood_pressure","key":"2026-07-12|morning","deleted_at":3000}]}`)
+	ds = pull()
+	require.Len(t, ds.BloodPressures, 1)
+	require.Equal(t, "evening", ds.BloodPressures[0].Slot)
+
+	push(`{"blood_pressures":[{"date":"2026-07-12","slot":"morning","systolic":131,"diastolic":86,"pulse":null,"updated_at":2500}]}`)
+	ds = pull()
+	require.Len(t, ds.BloodPressures, 1)
+
+	push(`{"blood_pressures":[{"date":"2026-07-12","slot":"morning","systolic":132,"diastolic":87,"pulse":null,"updated_at":3500}]}`)
+	ds = pull()
+	require.Len(t, ds.BloodPressures, 2)
+	require.Equal(t, 132, ds.BloodPressures[0].Systolic)
+}
