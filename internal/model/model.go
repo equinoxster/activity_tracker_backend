@@ -5,7 +5,7 @@ package model
 import "encoding/json"
 
 type Move struct {
-	UUID string `json:"uuid,omitempty"`
+	UUID           string `json:"uuid,omitempty"`
 	Name           string `json:"name"`
 	MovementHeight string `json:"movement_height"`
 	MovementGroup  string `json:"movement_group"`
@@ -31,6 +31,8 @@ type Workout struct {
 	StartedAt       int64          `json:"started_at"`
 	EndedAt         int64          `json:"ended_at"`
 	DurationSeconds int64          `json:"duration_seconds"`
+	AvgHeartRateBpm *int           `json:"avg_heart_rate_bpm,omitempty"`
+	MaxHeartRateBpm *int           `json:"max_heart_rate_bpm,omitempty"`
 	Entries         []WorkoutEntry `json:"entries"`
 	UpdatedAt       int64          `json:"updated_at"`
 }
@@ -52,6 +54,8 @@ type HiitWorkout struct {
 	RoundCount           int         `json:"round_count"`
 	TotalActivitySeconds int         `json:"total_activity_seconds"`
 	TotalRestSeconds     int         `json:"total_rest_seconds"`
+	AvgHeartRateBpm      *int        `json:"avg_heart_rate_bpm,omitempty"`
+	MaxHeartRateBpm      *int        `json:"max_heart_rate_bpm,omitempty"`
 	TemplateName         string      `json:"template_name"`
 	Phases               []HiitPhase `json:"phases"`
 	UpdatedAt            int64       `json:"updated_at"`
@@ -129,17 +133,19 @@ func (d RegimeDocument) Meta() (name string, updatedAt int64) {
 
 // RunWorkout is one finished GPS-tracked run/walk, route included (jsonb passthrough).
 type RunWorkout struct {
-	StartedAt     int64           `json:"started_at"`
-	EndedAt       int64           `json:"ended_at"`
-	ActivityType  string          `json:"activity_type"`
-	RouteTag      string          `json:"route_tag"`
-	DistanceM     float64         `json:"distance_m"`
-	DurationS     int64           `json:"duration_s"`
-	AvgPaceSPerKm *float64        `json:"avg_pace_s_per_km"`
-	MaxSpeedMps   float64         `json:"max_speed_mps"`
-	Splits        json.RawMessage `json:"splits"`
-	Points        json.RawMessage `json:"points"`
-	UpdatedAt     int64           `json:"updated_at"`
+	StartedAt       int64           `json:"started_at"`
+	EndedAt         int64           `json:"ended_at"`
+	ActivityType    string          `json:"activity_type"`
+	RouteTag        string          `json:"route_tag"`
+	DistanceM       float64         `json:"distance_m"`
+	DurationS       int64           `json:"duration_s"`
+	AvgPaceSPerKm   *float64        `json:"avg_pace_s_per_km"`
+	MaxSpeedMps     float64         `json:"max_speed_mps"`
+	AvgHeartRateBpm *int            `json:"avg_heart_rate_bpm,omitempty"`
+	MaxHeartRateBpm *int            `json:"max_heart_rate_bpm,omitempty"`
+	Splits          json.RawMessage `json:"splits"`
+	Points          json.RawMessage `json:"points"`
+	UpdatedAt       int64           `json:"updated_at"`
 }
 
 // BodyWeight is one body-weight log entry: grams, keyed by ISO date (one per day).

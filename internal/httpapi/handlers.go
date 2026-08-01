@@ -34,6 +34,8 @@ type workoutUpload struct {
 	StartedAt            int64                `json:"started_at"`
 	EndedAt              int64                `json:"ended_at"`
 	DurationSeconds      int64                `json:"duration_seconds"`
+	AvgHeartRateBpm      *int                 `json:"avg_heart_rate_bpm,omitempty"`
+	MaxHeartRateBpm      *int                 `json:"max_heart_rate_bpm,omitempty"`
 	WarmupSeconds        int                  `json:"warmup_seconds"`
 	CooldownSeconds      int                  `json:"cooldown_seconds"`
 	RoundCount           int                  `json:"round_count"`
@@ -66,6 +68,8 @@ func (h *Handlers) PostWorkout(w http.ResponseWriter, r *http.Request) {
 			StartedAt:       up.StartedAt,
 			EndedAt:         up.EndedAt,
 			DurationSeconds: up.DurationSeconds,
+			AvgHeartRateBpm: up.AvgHeartRateBpm,
+			MaxHeartRateBpm: up.MaxHeartRateBpm,
 			Entries:         up.Entries,
 			UpdatedAt:       up.UpdatedAt,
 		}
@@ -86,6 +90,8 @@ func (h *Handlers) PostWorkout(w http.ResponseWriter, r *http.Request) {
 			RoundCount:           up.RoundCount,
 			TotalActivitySeconds: up.TotalActivitySeconds,
 			TotalRestSeconds:     up.TotalRestSeconds,
+			AvgHeartRateBpm:      up.AvgHeartRateBpm,
+			MaxHeartRateBpm:      up.MaxHeartRateBpm,
 			TemplateName:         up.TemplateName,
 			Phases:               up.Phases,
 			UpdatedAt:            up.UpdatedAt,

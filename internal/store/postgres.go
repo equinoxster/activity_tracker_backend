@@ -156,9 +156,9 @@ func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Mov
 func upsertRunWorkouts(ctx context.Context, q querier, userID int64, runs []model.RunWorkout) error {
 	const sql = `
 		INSERT INTO run_workouts (user_id, started_at, ended_at, activity_type, route_tag, distance_m,
-		                          duration_s, avg_pace_s_per_km, max_speed_mps, splits, points,
+		                          duration_s, avg_pace_s_per_km, max_speed_mps, avg_heart_rate_bpm, max_heart_rate_bpm, splits, points,
 		                          client_updated_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
 		ON CONFLICT (user_id, started_at) DO UPDATE SET
 			ended_at          = EXCLUDED.ended_at,
 			activity_type     = EXCLUDED.activity_type,
@@ -167,6 +167,8 @@ func upsertRunWorkouts(ctx context.Context, q querier, userID int64, runs []mode
 			duration_s        = EXCLUDED.duration_s,
 			avg_pace_s_per_km = EXCLUDED.avg_pace_s_per_km,
 			max_speed_mps     = EXCLUDED.max_speed_mps,
+			avg_heart_rate_bpm = EXCLUDED.avg_heart_rate_bpm,
+			max_heart_rate_bpm = EXCLUDED.max_heart_rate_bpm,
 			splits            = EXCLUDED.splits,
 			points            = EXCLUDED.points,
 			client_updated_at = EXCLUDED.client_updated_at,
@@ -190,7 +192,7 @@ func upsertRunWorkouts(ctx context.Context, q querier, userID int64, runs []mode
 			points = []byte("[]")
 		}
 		if _, err := q.Exec(ctx, sql, userID, r.StartedAt, r.EndedAt, r.ActivityType, r.RouteTag, r.DistanceM,
-			r.DurationS, r.AvgPaceSPerKm, r.MaxSpeedMps, splits, points, r.UpdatedAt); err != nil {
+			r.DurationS, r.AvgPaceSPerKm, r.MaxSpeedMps, r.AvgHeartRateBpm, r.MaxHeartRateBpm, splits, points, r.UpdatedAt); err != nil {
 			return err
 		}
 	}
@@ -343,7 +345,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 	}
 
 	wRows, err := s.pool.Query(ctx,
-		`SELECT started_at, ended_at, duration_seconds, entries, client_updated_at
+		`SELECT started_at, ended_at, duration_seconds, avg_heart_rate_bpm, max_heart_rate_bpm, entries, client_updated_at
 		 FROM workouts WHERE user_id = $1 ORDER BY started_at`, userID)
 	if err != nil {
 		return ds, err
@@ -352,7 +354,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 	for wRows.Next() {
 		var w model.Workout
 		var entries []byte
-		if err := wRows.Scan(&w.StartedAt, &w.EndedAt, &w.DurationSeconds, &entries, &w.UpdatedAt); err != nil {
+		if err := wRows.Scan(&w.StartedAt, &w.EndedAt, &w.DurationSeconds, &w.AvgHeartRateBpm, &w.MaxHeartRateBpm, &entries, &w.UpdatedAt); err != nil {
 			return ds, err
 		}
 		if err := json.Unmarshal(entries, &w.Entries); err != nil {
@@ -366,7 +368,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 
 	hwRows, err := s.pool.Query(ctx,
 		`SELECT started_at, ended_at, duration_seconds, warmup_seconds, cooldown_seconds,
-		        round_count, total_activity_seconds, total_rest_seconds, template_name, phases,
+		        round_count, total_activity_seconds, total_rest_seconds, avg_heart_rate_bpm, max_heart_rate_bpm, template_name, phases,
 		        client_updated_at
 		 FROM hiit_workouts WHERE user_id = $1 ORDER BY started_at`, userID)
 	if err != nil {
@@ -377,7 +379,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 		var w model.HiitWorkout
 		var phases []byte
 		if err := hwRows.Scan(&w.StartedAt, &w.EndedAt, &w.DurationSeconds, &w.WarmupSeconds, &w.CooldownSeconds,
-			&w.RoundCount, &w.TotalActivitySeconds, &w.TotalRestSeconds, &w.TemplateName, &phases, &w.UpdatedAt); err != nil {
+			&w.RoundCount, &w.TotalActivitySeconds, &w.TotalRestSeconds, &w.AvgHeartRateBpm, &w.MaxHeartRateBpm, &w.TemplateName, &phases, &w.UpdatedAt); err != nil {
 			return ds, err
 		}
 		if err := json.Unmarshal(phases, &w.Phases); err != nil {
@@ -435,7 +437,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 
 	runRows, err := s.pool.Query(ctx,
 		`SELECT started_at, ended_at, activity_type, route_tag, distance_m, duration_s,
-		        avg_pace_s_per_km, max_speed_mps, splits, points, client_updated_at
+		        avg_pace_s_per_km, max_speed_mps, avg_heart_rate_bpm, max_heart_rate_bpm, splits, points, client_updated_at
 		 FROM run_workouts WHERE user_id = $1 ORDER BY started_at`, userID)
 	if err != nil {
 		return ds, err
@@ -445,7 +447,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 		var r model.RunWorkout
 		var splits, points []byte
 		if err := runRows.Scan(&r.StartedAt, &r.EndedAt, &r.ActivityType, &r.RouteTag, &r.DistanceM,
-			&r.DurationS, &r.AvgPaceSPerKm, &r.MaxSpeedMps, &splits, &points, &r.UpdatedAt); err != nil {
+			&r.DurationS, &r.AvgPaceSPerKm, &r.MaxSpeedMps, &r.AvgHeartRateBpm, &r.MaxHeartRateBpm, &splits, &points, &r.UpdatedAt); err != nil {
 			return ds, err
 		}
 		r.Splits = json.RawMessage(splits)
@@ -606,16 +608,18 @@ func upsertWorkout(ctx context.Context, q querier, userID int64, w model.Workout
 		return nil
 	}
 	const sql = `
-		INSERT INTO workouts (user_id, started_at, ended_at, duration_seconds, entries, client_updated_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, now())
+		INSERT INTO workouts (user_id, started_at, ended_at, duration_seconds, avg_heart_rate_bpm, max_heart_rate_bpm, entries, client_updated_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
 		ON CONFLICT (user_id, started_at) DO UPDATE SET
 			ended_at          = EXCLUDED.ended_at,
 			duration_seconds  = EXCLUDED.duration_seconds,
+			avg_heart_rate_bpm = EXCLUDED.avg_heart_rate_bpm,
+			max_heart_rate_bpm = EXCLUDED.max_heart_rate_bpm,
 			entries           = EXCLUDED.entries,
 			client_updated_at = EXCLUDED.client_updated_at,
 			updated_at        = now()
 		WHERE workouts.client_updated_at < EXCLUDED.client_updated_at`
-	_, err = q.Exec(ctx, sql, userID, w.StartedAt, w.EndedAt, w.DurationSeconds, entries, w.UpdatedAt)
+	_, err = q.Exec(ctx, sql, userID, w.StartedAt, w.EndedAt, w.DurationSeconds, w.AvgHeartRateBpm, w.MaxHeartRateBpm, entries, w.UpdatedAt)
 	return err
 }
 
@@ -636,9 +640,9 @@ func upsertHiitWorkout(ctx context.Context, q querier, userID int64, w model.Hii
 	const sql = `
 		INSERT INTO hiit_workouts (
 			user_id, started_at, ended_at, duration_seconds, warmup_seconds, cooldown_seconds,
-			round_count, total_activity_seconds, total_rest_seconds, template_name, phases,
+			round_count, total_activity_seconds, total_rest_seconds, avg_heart_rate_bpm, max_heart_rate_bpm, template_name, phases,
 			client_updated_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, now())
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14, now())
 		ON CONFLICT (user_id, started_at) DO UPDATE SET
 			ended_at               = EXCLUDED.ended_at,
 			duration_seconds       = EXCLUDED.duration_seconds,
@@ -647,6 +651,8 @@ func upsertHiitWorkout(ctx context.Context, q querier, userID int64, w model.Hii
 			round_count            = EXCLUDED.round_count,
 			total_activity_seconds = EXCLUDED.total_activity_seconds,
 			total_rest_seconds     = EXCLUDED.total_rest_seconds,
+			avg_heart_rate_bpm     = EXCLUDED.avg_heart_rate_bpm,
+			max_heart_rate_bpm     = EXCLUDED.max_heart_rate_bpm,
 			template_name          = EXCLUDED.template_name,
 			phases                 = EXCLUDED.phases,
 			client_updated_at      = EXCLUDED.client_updated_at,
@@ -654,7 +660,7 @@ func upsertHiitWorkout(ctx context.Context, q querier, userID int64, w model.Hii
 		WHERE hiit_workouts.client_updated_at < EXCLUDED.client_updated_at`
 	_, err = q.Exec(ctx, sql,
 		userID, w.StartedAt, w.EndedAt, w.DurationSeconds, w.WarmupSeconds, w.CooldownSeconds,
-		w.RoundCount, w.TotalActivitySeconds, w.TotalRestSeconds, w.TemplateName, phases, w.UpdatedAt)
+		w.RoundCount, w.TotalActivitySeconds, w.TotalRestSeconds, w.AvgHeartRateBpm, w.MaxHeartRateBpm, w.TemplateName, phases, w.UpdatedAt)
 	return err
 }
 
