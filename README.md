@@ -151,6 +151,22 @@ copy-mode workout skips a planned set. Skipped entries are kept in history but e
 workout/move statistics. Like `side`, entries are stored as JSONB, so this round-trips without
 a schema change — older clients interoperate; the field just defaults to `false` when omitted.
 
+### Contract v4.3 (migration `0015_heart_rate_columns.sql`)
+
+Adds optional `avg_heart_rate_bpm` / `max_heart_rate_bpm` (nullable integers) to
+**`workouts`**, **`hiit_workouts`**, and **`run_workouts`** — real Postgres columns (not
+JSONB, unlike `is_skipped` above), populated when the Android app has a heart-rate monitor
+paired during the session:
+
+    "workouts": [{..., "avg_heart_rate_bpm": 132, "max_heart_rate_bpm": 154, ...}]
+    "hiit_workouts": [{..., "avg_heart_rate_bpm": 144, "max_heart_rate_bpm": 168, ...}]
+    "run_workouts": [{..., "avg_heart_rate_bpm": 147, "max_heart_rate_bpm": 173, ...}]
+
+- No new entity or tombstone: both fields ride on the parent session's existing key and
+  `updated_at`, the same LWW write it already goes through.
+- Omitted (`null`) when no monitor was paired; older clients that never send them are
+  unaffected — same additive shape as `profile` in v3.2.
+
 ### Photos API (migration `0007_photos.sql`)
 
 Progression photos live OUTSIDE the sync document: JPEG files on the
