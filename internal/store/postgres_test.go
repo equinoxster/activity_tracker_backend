@@ -21,6 +21,8 @@ import (
 
 var testPool *pgxpool.Pool
 
+func intPtr(v int) *int { return &v }
+
 func TestMain(m *testing.M) {
 	ctx := context.Background()
 
@@ -133,6 +135,7 @@ func TestUpsertWorkout_Idempotent(t *testing.T) {
 
 	w := model.Workout{
 		StartedAt: 1717000000000, EndedAt: 1717000300000, DurationSeconds: 300,
+		AvgHeartRateBpm: intPtr(132), MaxHeartRateBpm: intPtr(154),
 		Entries: []model.WorkoutEntry{
 			{MoveName: "Push Up", MoveIdx: 1, SetNo: 1, Reps: 12, Weight: 20.5, PerformedAt: 1717000050000, Side: "LEFT"},
 			{MoveName: "Push Up", MoveIdx: 1, SetNo: 2, Reps: 0, PerformedAt: 1717000060000, Side: "LEFT", IsSkipped: true},
@@ -148,6 +151,8 @@ func TestUpsertWorkout_Idempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ds.Workouts, 1)
 	require.EqualValues(t, 999, ds.Workouts[0].DurationSeconds)
+	require.Equal(t, 132, *ds.Workouts[0].AvgHeartRateBpm)
+	require.Equal(t, 154, *ds.Workouts[0].MaxHeartRateBpm)
 	require.Len(t, ds.Workouts[0].Entries, 2)
 	require.Equal(t, 20.5, ds.Workouts[0].Entries[0].Weight)
 	require.Equal(t, "LEFT", ds.Workouts[0].Entries[0].Side)
@@ -165,7 +170,7 @@ func TestUpsertHiitWorkout_Idempotent(t *testing.T) {
 	hw := model.HiitWorkout{
 		StartedAt: 1717001000000, EndedAt: 1717001300000, DurationSeconds: 300,
 		WarmupSeconds: 30, CooldownSeconds: 60, RoundCount: 1,
-		TotalActivitySeconds: 30, TotalRestSeconds: 15, TemplateName: "Morning HIIT",
+		TotalActivitySeconds: 30, TotalRestSeconds: 15, AvgHeartRateBpm: intPtr(144), MaxHeartRateBpm: intPtr(168), TemplateName: "Morning HIIT",
 		Phases: []model.HiitPhase{
 			{PhaseIndex: 1, PhaseType: "WARMUP", DurationSeconds: 30},
 			{PhaseIndex: 2, PhaseType: "WORK", RoundIndex: &round, MoveName: &move, DurationSeconds: 30},
@@ -178,6 +183,8 @@ func TestUpsertHiitWorkout_Idempotent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ds.HiitWorkouts, 1)
 	require.Equal(t, "Morning HIIT", ds.HiitWorkouts[0].TemplateName)
+	require.Equal(t, 144, *ds.HiitWorkouts[0].AvgHeartRateBpm)
+	require.Equal(t, 168, *ds.HiitWorkouts[0].MaxHeartRateBpm)
 	require.Len(t, ds.HiitWorkouts[0].Phases, 2)
 	require.Nil(t, ds.HiitWorkouts[0].Phases[0].RoundIndex)
 	require.NotNil(t, ds.HiitWorkouts[0].Phases[1].MoveName)
@@ -541,6 +548,7 @@ func TestUpsertRunWorkouts_LWWAndTombstones(t *testing.T) {
 
 	run := model.RunWorkout{StartedAt: 1720000000000, EndedAt: 1720001800000, ActivityType: "running",
 		RouteTag: "lake loop", DistanceM: 5210.4, DurationS: 1712, MaxSpeedMps: 4.9,
+		AvgHeartRateBpm: intPtr(147), MaxHeartRateBpm: intPtr(173),
 		Splits: json.RawMessage(`[{"km":1,"seconds":331}]`), Points: json.RawMessage(`[[60.1699,24.9384,1720000000000]]`), UpdatedAt: 10}
 
 	require.NoError(t, st.UpsertDataset(ctx, 1, model.Dataset{RunWorkouts: []model.RunWorkout{run}}))
@@ -555,6 +563,8 @@ func TestUpsertRunWorkouts_LWWAndTombstones(t *testing.T) {
 	require.Len(t, ds.RunWorkouts, 1)
 	require.Equal(t, 5210.4, ds.RunWorkouts[0].DistanceM)
 	require.Equal(t, "lake loop", ds.RunWorkouts[0].RouteTag)
+	require.Equal(t, 147, *ds.RunWorkouts[0].AvgHeartRateBpm)
+	require.Equal(t, 173, *ds.RunWorkouts[0].MaxHeartRateBpm)
 
 	// Strictly newer write wins.
 	newer := run
