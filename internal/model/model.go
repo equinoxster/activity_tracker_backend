@@ -25,6 +25,7 @@ type WorkoutEntry struct {
 	PerformedAt     int64   `json:"performed_at"`
 	Side            string  `json:"side"`
 	DurationSeconds int     `json:"duration_seconds"`
+	IsSkipped       bool    `json:"is_skipped"`
 }
 
 type Workout struct {

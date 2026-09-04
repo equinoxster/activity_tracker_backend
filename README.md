@@ -144,6 +144,13 @@ treadmill), one row per distance:
   appears when a record's source run was deleted and nothing else qualifies.
   Same strict-LWW rules as every other entity.
 
+### Contract v4.2 (no migration — JSONB passthrough)
+
+Workout entries carry an `is_skipped` field (`false` default), set when the Android app's
+copy-mode workout skips a planned set. Skipped entries are kept in history but excluded from
+workout/move statistics. Like `side`, entries are stored as JSONB, so this round-trips without
+a schema change — older clients interoperate; the field just defaults to `false` when omitted.
+
 ### Photos API (migration `0007_photos.sql`)
 
 Progression photos live OUTSIDE the sync document: JPEG files on the

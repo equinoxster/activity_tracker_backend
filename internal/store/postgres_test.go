@@ -136,7 +136,10 @@ func TestUpsertWorkout_Idempotent(t *testing.T) {
 	w := model.Workout{
 		StartedAt: 1717000000000, EndedAt: 1717000300000, DurationSeconds: 300,
 		AvgHeartRateBpm: intPtr(132), MaxHeartRateBpm: intPtr(154),
-		Entries: []model.WorkoutEntry{{MoveName: "Push Up", MoveIdx: 1, SetNo: 1, Reps: 12, Weight: 20.5, PerformedAt: 1717000050000, Side: "LEFT"}},
+		Entries: []model.WorkoutEntry{
+			{MoveName: "Push Up", MoveIdx: 1, SetNo: 1, Reps: 12, Weight: 20.5, PerformedAt: 1717000050000, Side: "LEFT"},
+			{MoveName: "Push Up", MoveIdx: 1, SetNo: 2, Reps: 0, PerformedAt: 1717000060000, Side: "LEFT", IsSkipped: true},
+		},
 	}
 	require.NoError(t, st.UpsertWorkout(ctx, 1, w))
 
@@ -150,9 +153,11 @@ func TestUpsertWorkout_Idempotent(t *testing.T) {
 	require.EqualValues(t, 999, ds.Workouts[0].DurationSeconds)
 	require.Equal(t, 132, *ds.Workouts[0].AvgHeartRateBpm)
 	require.Equal(t, 154, *ds.Workouts[0].MaxHeartRateBpm)
-	require.Len(t, ds.Workouts[0].Entries, 1)
+	require.Len(t, ds.Workouts[0].Entries, 2)
 	require.Equal(t, 20.5, ds.Workouts[0].Entries[0].Weight)
 	require.Equal(t, "LEFT", ds.Workouts[0].Entries[0].Side)
+	require.False(t, ds.Workouts[0].Entries[0].IsSkipped)
+	require.True(t, ds.Workouts[0].Entries[1].IsSkipped)
 }
 
 func TestUpsertHiitWorkout_Idempotent(t *testing.T) {
