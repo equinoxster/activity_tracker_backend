@@ -3,3 +3,7 @@
 .env
 /bin
 coverage.out
+
+certs/
+webapp-dist/
+.idea/
