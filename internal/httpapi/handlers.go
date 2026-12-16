@@ -2,7 +2,13 @@
 package httpapi
 
 import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"os"
+	"time"
 
 	"training-calculator-backup/internal/model"
 	"training-calculator-backup/internal/store"
@@ -112,6 +118,9 @@ func (h *Handlers) PostWorkout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) GetSync(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(syncTransferTimeout)); err != nil {
+		slog.Warn("sync write deadline unavailable", "error", err)
+	}
 	ds, err := h.store.LoadDataset(r.Context(), UserFrom(r).ID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal error")
@@ -120,9 +129,39 @@ func (h *Handlers) GetSync(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ds)
 }
 
+// Allow slow full-history transfers only after authentication. The server's
+// standard header timeout and the decoded dataset size limit still apply.
+const syncTransferTimeout = 2 * time.Minute
+
+type syncBody struct {
+	io.ReadCloser
+	received int64
+}
+
+func (b *syncBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.received += int64(n)
+	return n, err
+}
+
 func (h *Handlers) PostSync(w http.ResponseWriter, r *http.Request) {
+	controller := http.NewResponseController(w)
+	deadline := time.Now().Add(syncTransferTimeout)
+	if err := controller.SetReadDeadline(deadline); err != nil {
+		slog.Warn("sync read deadline unavailable", "error", err)
+	}
+	if err := controller.SetWriteDeadline(deadline.Add(30 * time.Second)); err != nil {
+		slog.Warn("sync write deadline unavailable", "error", err)
+	}
+	body := &syncBody{ReadCloser: r.Body}
+	r.Body = body
 	var ds model.Dataset
 	if tooLarge, err := decodeJSON(w, r, h.maxBody, &ds); err != nil {
+		slog.Warn("sync upload incomplete", "received_bytes", body.received, "expected_bytes", r.ContentLength, "error_type", fmt.Sprintf("%T", err))
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			writeJSONError(w, http.StatusRequestTimeout, "sync upload timed out")
+			return
+		}
 		if tooLarge {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, "request too large")
 			return
