@@ -1,6 +1,12 @@
 # Training Calculator — Backup Server
 
-The self-hosted sync server for the Training Calculator Android app. It's a small Go + PostgreSQL service that stores each user's workouts, exercises, templates, body stats, and progression photos, and syncs them across devices. You run it at home (or anywhere), point the app at it, and your data stays yours.
+Sync training history between the [Android app](https://github.com/equinoxster/acticity_tracker_android) and the [web dashboard](https://github.com/equinoxster/activity_tracker_web) on a server you control. The Go service stores records in PostgreSQL and keeps progress photos in a separate volume. It can also serve the web dashboard over HTTPS.
+
+## Choose a setup
+
+- **Home server or web development** — follow the [Docker Compose instructions](#deploying-with-docker-compose) for PostgreSQL and an HTTPS API on port 8443.
+- **Backend development** — [run the Go service directly](#running-locally-development) against a local test database.
+- **Existing installation** — see [backups](#backing-up), [upgrades](#upgrading), and the [operations runbook](RUNBOOK.md).
 
 **Stack:** Go · PostgreSQL · Docker Compose · optional Caddy for HTTPS  
 **Auth:** bearer tokens (bcrypt passwords, server-side sha256 token store)  
@@ -11,19 +17,23 @@ The self-hosted sync server for the Training Calculator Android app. It's a smal
 
 ## What it stores
 
-Per user: moves (exercises), workout sessions, HIIT workouts, workout/HIIT/regime templates, body weight log, blood pressure readings, body girth measurements, progression photos, run workouts, and personal records. Conflict resolution is last-write-wins by client clock; deletions win over older edits and lose to newer ones. Users see only their own data; deleting a user cascades everything.
+Per user: moves (exercises), workout sessions, HIIT workouts, workout/HIIT/regime templates, body weight log, blood pressure readings, body girth measurements, progression photos, run workouts, and personal records. Conflict resolution is last-write-wins by client clock; deletions win over older edits and lose to newer ones. Admins can inspect user datasets. Progress photos are restricted to their owner. Deleting a user also deletes their records and photos.
 
 ---
 
 ## Running locally (development)
 
-Requires Go and a running PostgreSQL instance.
+Use Go 1.26.4 or later and a running PostgreSQL instance. The example assumes a local development database and role named `training`. Set the initial admin credentials in your shell before starting the service.
 
 ```bash
 export DATABASE_URL=postgres://training:training@localhost:5432/training?sslmode=disable
-export ADMIN_USERNAME=admin ADMIN_PASSWORD=change-me   # only needed on first boot
+export ADMIN_USERNAME=admin
+read -rsp "Initial admin password: " ADMIN_PASSWORD
+export ADMIN_PASSWORD
 go run ./cmd/server
 ```
+
+Without TLS settings, the service listens on HTTP port 8080. Check `curl http://localhost:8080/api/health` for `{"status":"ok"}`. Use a private development environment for this configuration.
 
 ```bash
 # Run tests (requires Docker — spins up a throwaway Postgres)
@@ -41,13 +51,13 @@ Docker + the Compose plugin on the host machine.
 ### 2. Clone the repo
 
 ```bash
-git clone <repo-url>
-cd training-calculator-backup
+git clone https://github.com/equinoxster/activity_tracker_backend.git
+cd activity_tracker_backend
 ```
 
 ### 3. Create a TLS certificate (LAN / dev)
 
-For a local network setup, use [mkcert](https://github.com/FiloSottile/mkcert) to create a certificate trusted by your devices.
+Replace `192.168.3.5` below with the server’s LAN address. For a local network setup, use [mkcert](https://github.com/FiloSottile/mkcert) to create a certificate trusted by your devices.
 
 ```bash
 # CachyOS / Arch
@@ -63,7 +73,7 @@ Trust the CA on every other device: copy `$(mkcert -CAROOT)/rootCA.pem` to the p
 
 ### 4. (Optional) Add the webapp
 
-Put the built webapp in `webapp-dist/`. The API works without it — skip this if you only need the sync endpoint.
+Follow the [web build instructions](https://github.com/equinoxster/activity_tracker_web#check-and-build) to put the compiled site in `webapp-dist/`. The API works without it — skip this if you only need the sync endpoint.
 
 ### 5. Create `.env`
 
@@ -85,7 +95,7 @@ docker compose up -d --build
 ### 7. Verify
 
 ```bash
-curl -k https://localhost:8443/api/health   # → {"status":"ok"}
+curl https://localhost:8443/api/health   # → {"status":"ok"}
 ```
 
 ---
@@ -116,7 +126,7 @@ git pull
 docker compose up -d --build
 ```
 
-Migrations apply automatically on startup. Data is untouched.
+Migrations apply automatically on startup. Back up the database and photos before upgrading.
 
 ---
 
@@ -136,11 +146,11 @@ docker compose exec -T db psql -U training training < backup-2026-07-12.sql
 
 ### Photos
 
-Progression photos live on the named volume `photodata`. Back it up separately alongside the database:
+Progression photos live on the named volume `photodata`. Confirm the actual volume name with `docker volume ls` before using the example below, especially if you renamed the checkout. Back it up separately alongside the database:
 
 ```bash
 docker run --rm \
-  -v training-calculator-backup_photodata:/photos \
+  -v activity_tracker_backend_photodata:/photos \
   -v "$PWD":/backup \
   alpine tar czf /backup/photodata-backup.tar.gz -C /photos .
 ```
@@ -293,3 +303,7 @@ The `GET/POST /api/sync` body is a JSON object containing arrays for each entity
 **v4.3** (`0015_heart_rate_columns.sql`) — adds optional average and maximum heart rates.
 
 </details>
+
+## License
+
+[MIT](LICENSE)
