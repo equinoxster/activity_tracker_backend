@@ -64,13 +64,14 @@ func (s *PG) UpsertMoves(ctx context.Context, userID int64, moves []model.Move) 
 func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Move) error {
 	const sqlInsert = `
 		INSERT INTO moves (user_id, uuid, name, movement_height, movement_group, weight_note, is_enabled,
-		                   laterality, tracking_mode, client_updated_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+		                   laterality, tracking_mode, client_updated_at, youtube_url, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
 		ON CONFLICT (user_id, name) DO UPDATE SET
 			uuid              = EXCLUDED.uuid,
 			movement_height   = EXCLUDED.movement_height,
 			movement_group    = EXCLUDED.movement_group,
 			weight_note       = EXCLUDED.weight_note,
+			youtube_url       = COALESCE(EXCLUDED.youtube_url, moves.youtube_url),
 			is_enabled        = EXCLUDED.is_enabled,
 			laterality        = EXCLUDED.laterality,
 			tracking_mode     = EXCLUDED.tracking_mode,
@@ -112,6 +113,7 @@ func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Mov
 				movement_height   = $4,
 				movement_group    = $5,
 				weight_note       = $6,
+				youtube_url       = COALESCE($11, youtube_url),
 				is_enabled        = $7,
 				laterality        = $8,
 				tracking_mode     = $9,
@@ -119,7 +121,7 @@ func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Mov
 				updated_at        = now()
 			WHERE user_id = $1 AND uuid = $2 AND client_updated_at < $10`,
 			userID, uuid, m.Name, m.MovementHeight, m.MovementGroup, m.WeightNote,
-			m.IsEnabled, laterality, trackingMode, m.UpdatedAt)
+			m.IsEnabled, laterality, trackingMode, m.UpdatedAt, m.YouTubeURL)
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -142,7 +144,7 @@ func upsertMoves(ctx context.Context, q querier, userID int64, moves []model.Mov
 			continue // LWW: stored copy is newer
 		}
 		if _, err := q.Exec(ctx, sqlInsert, userID, uuid, m.Name, m.MovementHeight, m.MovementGroup,
-			m.WeightNote, m.IsEnabled, laterality, trackingMode, m.UpdatedAt); err != nil {
+			m.WeightNote, m.IsEnabled, laterality, trackingMode, m.UpdatedAt, m.YouTubeURL); err != nil {
 			var pgErr *pgconn.PgError
 			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 				continue
@@ -326,7 +328,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 
 	rows, err := s.pool.Query(ctx,
 		`SELECT uuid::text, name, movement_height, movement_group, weight_note, is_enabled, laterality,
-		        tracking_mode, client_updated_at
+		        tracking_mode, client_updated_at, youtube_url
 		 FROM moves WHERE user_id = $1 ORDER BY name`, userID)
 	if err != nil {
 		return ds, err
@@ -335,7 +337,7 @@ func (s *PG) LoadDataset(ctx context.Context, userID int64) (model.Dataset, erro
 	for rows.Next() {
 		var m model.Move
 		if err := rows.Scan(&m.UUID, &m.Name, &m.MovementHeight, &m.MovementGroup, &m.WeightNote, &m.IsEnabled,
-			&m.Laterality, &m.TrackingMode, &m.UpdatedAt); err != nil {
+			&m.Laterality, &m.TrackingMode, &m.UpdatedAt, &m.YouTubeURL); err != nil {
 			return ds, err
 		}
 		ds.Moves = append(ds.Moves, m)

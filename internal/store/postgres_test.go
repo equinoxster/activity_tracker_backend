@@ -610,3 +610,22 @@ func TestUpsertRunWorkouts_LWWAndTombstones(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, ds.RunWorkouts, 1)
 }
+
+func TestMoveVideoPreservedAcrossLegacyUpdates(t *testing.T) {
+	resetDB(t)
+	ctx := context.Background()
+	s := New(testPool)
+	link := "https://www.youtube.com/watch?v=CayG6UYqL8g"
+	empty := ""
+	for i, url := range []*string{&link, nil, &empty} {
+		move := model.Move{Name: "Bench", YouTubeURL: url, UpdatedAt: int64(i + 1)}
+		require.NoError(t, s.UpsertMoves(ctx, 1, []model.Move{move}))
+		ds, err := s.LoadDataset(ctx, 1)
+		require.NoError(t, err)
+		require.Len(t, ds.Moves, 1)
+		if url == nil {
+			url = &link
+		}
+		require.Equal(t, url, ds.Moves[0].YouTubeURL)
+	}
+}

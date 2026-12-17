@@ -5,15 +5,16 @@ package model
 import "encoding/json"
 
 type Move struct {
-	UUID           string `json:"uuid,omitempty"`
-	Name           string `json:"name"`
-	MovementHeight string `json:"movement_height"`
-	MovementGroup  string `json:"movement_group"`
-	WeightNote     string `json:"weight_note"`
-	IsEnabled      bool   `json:"is_enabled"`
-	Laterality     string `json:"laterality"`
-	TrackingMode   string `json:"tracking_mode"`
-	UpdatedAt      int64  `json:"updated_at"`
+	UUID           string  `json:"uuid,omitempty"`
+	Name           string  `json:"name"`
+	MovementHeight string  `json:"movement_height"`
+	MovementGroup  string  `json:"movement_group"`
+	WeightNote     string  `json:"weight_note"`
+	YouTubeURL     *string `json:"youtube_url,omitempty"`
+	IsEnabled      bool    `json:"is_enabled"`
+	Laterality     string  `json:"laterality"`
+	TrackingMode   string  `json:"tracking_mode"`
+	UpdatedAt      int64   `json:"updated_at"`
 }
 
 type WorkoutEntry struct {
